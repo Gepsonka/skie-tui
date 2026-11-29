@@ -1,6 +1,7 @@
 //! Rendering: a pure function from [`App`] state to widgets.
 
 mod containers;
+mod detail;
 
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
@@ -42,6 +43,11 @@ pub fn render(app: &App, frame: &mut Frame<'_>) {
 }
 
 fn render_body(app: &App, frame: &mut Frame<'_>, area: Rect) {
+    // An open container view stays readable even if the engine drops out underneath it.
+    if let Some(open) = app.detail() {
+        detail::render(open, frame, area);
+        return;
+    }
     if *app.connection() != Connection::Running {
         let message = Paragraph::new(app.connection().describe())
             .alignment(Alignment::Center)
@@ -88,6 +94,9 @@ fn status_line(app: &App) -> Paragraph<'static> {
 
 fn help(app: &App) -> &'static str {
     use crate::containers::Mode;
+    if app.detail().is_some() {
+        return detail::HELP;
+    }
     if app.page() != Page::Containers {
         return " Tab/Shift-Tab or h/l: switch page   1-6: jump   q/Esc: quit ";
     }
@@ -95,7 +104,7 @@ fn help(app: &App) -> &'static str {
         Mode::Filtering => " type to filter   Enter: keep   Esc: clear ",
         Mode::ConfirmRemove { .. } => " y: remove   any other key: cancel ",
         Mode::Browsing => {
-            " j/k: move   s: start   x: stop   r: restart   d: remove   /: filter   R: refresh   Tab: page   q: quit "
+            " j/k move  Enter logs  i inspect  s/x/r start/stop/restart  d remove  / filter  q quit "
         }
     }
 }
@@ -237,6 +246,76 @@ mod tests {
         app.handle_key(KeyEvent::new(KeyCode::Char('2'), KeyModifiers::NONE));
         let text = screen(&app, 100, 10);
         assert!(text.contains("Pods is not implemented yet."), "{text}");
+    }
+
+    #[test]
+    fn the_detail_view_shows_streamed_logs_with_escape_codes_removed() {
+        let mut app = connected(vec![container("web", "running")]);
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        let session = app.detail().expect("open").session();
+        app.handle_msg(Msg::LogChunk {
+            session,
+            text: "\u{1b}[32mserver ready\u{1b}[0m\nlistening on :80\n".to_owned(),
+        });
+        let text = screen(&app, 100, 12);
+        assert!(text.contains("server ready"), "{text}");
+        assert!(text.contains("listening on :80"), "{text}");
+        assert!(
+            !text.contains('\u{1b}'),
+            "escape codes must never reach the terminal: {text:?}"
+        );
+        assert!(text.contains("[Logs]"), "active tab marked: {text}");
+        assert!(text.contains("following"), "follow state shown: {text}");
+    }
+
+    #[test]
+    fn the_detail_view_shows_inspect_output_and_failures() {
+        let mut app = connected(vec![container("web", "running")]);
+        app.handle_key(KeyEvent::new(KeyCode::Char('i'), KeyModifiers::NONE));
+        assert!(screen(&app, 100, 12).contains("Loading"), "waiting state");
+        app.handle_msg(Msg::Inspect {
+            id: "id-web".to_owned(),
+            result: Ok("{\n  \"Name\": \"web\"\n}".to_owned()),
+        });
+        let text = screen(&app, 100, 12);
+        assert!(text.contains("\"Name\": \"web\""), "{text}");
+        assert!(text.contains("[Inspect]"), "{text}");
+
+        app.handle_msg(Msg::Inspect {
+            id: "id-web".to_owned(),
+            result: Err("no such container".to_owned()),
+        });
+        assert!(
+            screen(&app, 100, 12).contains("no such container"),
+            "failure shown"
+        );
+    }
+
+    #[test]
+    fn a_failed_log_stream_says_why() {
+        let mut app = connected(vec![container("web", "running")]);
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        let session = app.detail().expect("open").session();
+        app.handle_msg(Msg::LogEnded {
+            session,
+            error: Some("connection reset".to_owned()),
+        });
+        let text = screen(&app, 100, 12);
+        assert!(text.contains("log failed: connection reset"), "{text}");
+    }
+
+    #[test]
+    fn the_detail_view_survives_a_dropped_engine_and_tiny_terminals() {
+        let mut app = connected(vec![container("web", "running")]);
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        app.handle_msg(Msg::State {
+            connection: Connection::Unreachable("gone".to_owned()),
+            snapshot: None,
+        });
+        assert!(screen(&app, 100, 12).contains("web"), "view stays");
+        for (width, height) in [(0, 0), (1, 1), (5, 3), (20, 5)] {
+            let _ = screen(&app, width, height);
+        }
     }
 
     #[test]

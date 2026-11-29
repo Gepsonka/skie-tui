@@ -6,8 +6,10 @@
 //!
 //! - the **worker** discovers the engine, takes snapshots and runs actions;
 //! - the **events** thread follows `/libpod/events` and asks the worker to refresh;
-//! - the worker also refreshes on a slow timer as a safety net.
+//! - the worker also refreshes on a slow timer as a safety net;
+//! - a **log** thread exists while a container's logs are open, pumping them to the UI.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -17,12 +19,14 @@ use std::time::Duration;
 
 use skie_podman::events::{self, Update};
 use skie_podman::models::{Container, Info};
-use skie_podman::{Client, machine};
+use skie_podman::{CancelHandle, Client, LogOptions, LogStream, machine};
 
 /// How often to refresh when no event arrived (events normally trigger refreshes sooner).
 const FALLBACK_POLL: Duration = Duration::from_secs(30);
 /// A burst of events (one container start emits several) triggers a single refresh.
 const EVENT_DEBOUNCE: Duration = Duration::from_millis(150);
+/// How many existing log lines to load before following new output.
+const LOG_TAIL: u32 = 1_000;
 
 /// Where the app stands with respect to the engine.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -119,6 +123,21 @@ pub enum Command {
         /// The container's display name.
         name: String,
     },
+    /// Fetch a container's `inspect` JSON; answered with [`Msg::Inspect`].
+    Inspect {
+        /// The container's full id.
+        id: String,
+    },
+    /// Stream a container's logs (replacing any stream already open) as [`Msg::LogChunk`]s
+    /// tagged with `session`, so late chunks from an earlier stream can be recognised.
+    FollowLogs {
+        /// Chosen by the UI; echoed on every message of this stream.
+        session: u64,
+        /// The container's full id.
+        id: String,
+    },
+    /// Close the open log stream, if any.
+    StopLogs,
     /// Stop the worker.
     Shutdown,
 }
@@ -135,6 +154,27 @@ pub enum Msg {
     },
     /// The result of an action: `Ok` is a notice, `Err` the failure message.
     Done(Result<String, String>),
+    /// A container's `inspect` JSON, or why it could not be fetched.
+    Inspect {
+        /// The container's full id.
+        id: String,
+        /// The pretty-printed JSON, or the failure message.
+        result: Result<String, String>,
+    },
+    /// New log output.
+    LogChunk {
+        /// The stream this belongs to.
+        session: u64,
+        /// Decoded text; may end mid-line.
+        text: String,
+    },
+    /// The log stream is over (the container's log ended, it was closed, or it failed).
+    LogEnded {
+        /// The stream this belongs to.
+        session: u64,
+        /// The failure, if it did not end normally.
+        error: Option<String>,
+    },
 }
 
 /// Handles to the engine threads. Dropping it stops them.
@@ -164,7 +204,9 @@ impl Engine {
         let worker = Worker {
             socket_override,
             client: Arc::clone(&shared),
-            send: Box::new(move |msg| reports.send(wrap(msg)).is_ok()),
+            send: Arc::new(move |msg| reports.send(wrap(msg)).is_ok()),
+            logs: None,
+            backlog: VecDeque::new(),
         };
         thread::spawn(move || worker.run(&inbox));
 
@@ -205,44 +247,109 @@ impl Drop for Engine {
     }
 }
 
+/// Delivers a report to the UI; returns `false` once the UI is gone.
+type Reporter = dyn Fn(Msg) -> bool + Send + Sync;
+
 /// The state the worker thread owns.
 struct Worker {
     socket_override: Option<PathBuf>,
     /// Shared with the events thread, which needs the current client to open its stream.
     client: Arc<Mutex<Option<Client>>>,
-    /// Returns `false` once the UI is gone.
-    send: Box<dyn Fn(Msg) -> bool + Send>,
+    /// Shared with the log thread, which reports on its own.
+    send: Arc<Reporter>,
+    /// Closes the open log stream, which unblocks the thread reading it.
+    logs: Option<CancelHandle>,
+    /// Commands that arrived while a refresh was being coalesced; they run before new ones.
+    backlog: VecDeque<Command>,
 }
 
 impl Worker {
-    fn run(&self, inbox: &Receiver<Command>) {
+    fn run(mut self, inbox: &Receiver<Command>) {
         if !self.refresh() {
             return;
         }
         loop {
-            let command = match inbox.recv_timeout(FALLBACK_POLL) {
-                Ok(command) => command,
-                Err(RecvTimeoutError::Timeout) => Command::Refresh,
-                Err(RecvTimeoutError::Disconnected) => return,
+            let command = match self.backlog.pop_front() {
+                Some(command) => command,
+                None => match inbox.recv_timeout(FALLBACK_POLL) {
+                    Ok(command) => command,
+                    Err(RecvTimeoutError::Timeout) => Command::Refresh,
+                    Err(RecvTimeoutError::Disconnected) => break,
+                },
             };
             let alive = match command {
-                Command::Shutdown => return,
+                Command::Shutdown => break,
                 Command::Refresh => {
-                    // Coalesce the burst: wait briefly, then drop the refreshes queued meanwhile.
+                    // Coalesce the burst: wait briefly, then drop the refreshes queued meanwhile
+                    // but keep everything else, in order.
                     thread::sleep(EVENT_DEBOUNCE);
-                    let mut shutdown = false;
-                    while let Ok(queued) = inbox.try_recv() {
-                        shutdown |= queued == Command::Shutdown;
-                    }
-                    !shutdown && self.refresh()
+                    self.backlog.extend(without_refreshes(inbox.try_iter()));
+                    self.refresh()
                 }
                 Command::Container { action, id, name } => {
                     self.act(action, &id, &name) && self.refresh()
                 }
+                Command::Inspect { id } => self.inspect(&id),
+                Command::FollowLogs { session, id } => self.follow_logs(session, &id),
+                Command::StopLogs => {
+                    self.stop_logs();
+                    true
+                }
             };
             if !alive {
-                return;
+                break;
             }
+        }
+        self.stop_logs();
+    }
+
+    fn stop_logs(&mut self) {
+        if let Some(handle) = self.logs.take() {
+            handle.cancel();
+        }
+    }
+
+    /// Fetch `inspect` output. `false` means the UI is gone.
+    fn inspect(&self, id: &str) -> bool {
+        let result = self.current_client().map_or_else(
+            || Err("Podman is not connected".to_owned()),
+            |client| {
+                client
+                    .inspect_container(id)
+                    .map_err(|error| error.to_string())
+            },
+        );
+        (self.send)(Msg::Inspect {
+            id: id.to_owned(),
+            result,
+        })
+    }
+
+    /// Open a log stream and pump it from its own thread. `false` means the UI is gone.
+    fn follow_logs(&mut self, session: u64, id: &str) -> bool {
+        self.stop_logs();
+        let failed = |error: String| {
+            (self.send)(Msg::LogEnded {
+                session,
+                error: Some(error),
+            })
+        };
+        let Some(client) = self.current_client() else {
+            return failed("Podman is not connected".to_owned());
+        };
+        let options = LogOptions {
+            tail: Some(LOG_TAIL),
+            since: None,
+            follow: true,
+        };
+        match client.stream_logs(id, &options) {
+            Ok(mut stream) => {
+                self.logs = Some(stream.cancel_handle());
+                let send = Arc::clone(&self.send);
+                thread::spawn(move || pump_logs(&mut stream, session, send.as_ref()));
+                true
+            }
+            Err(error) => failed(error.to_string()),
         }
     }
 
@@ -335,6 +442,69 @@ fn discover(
     }
 }
 
+/// Read `stream` until it ends, reporting each chunk as text. Runs on its own thread.
+fn pump_logs(stream: &mut LogStream, session: u64, send: &Reporter) {
+    let mut decoder = Utf8Decoder::default();
+    let error = loop {
+        match stream.read_chunk() {
+            Ok(Some(bytes)) => {
+                let text = decoder.push(&bytes);
+                if !text.is_empty() && !send(Msg::LogChunk { session, text }) {
+                    return;
+                }
+            }
+            Ok(None) => break None,
+            Err(error) => break Some(error.to_string()),
+        }
+    };
+    send(Msg::LogEnded { session, error });
+}
+
+/// Decodes a byte stream whose chunks may split a multi-byte character in two.
+#[derive(Debug, Default)]
+struct Utf8Decoder {
+    /// An incomplete character held back until its remaining bytes arrive.
+    pending: Vec<u8>,
+}
+
+impl Utf8Decoder {
+    /// The text completed by `bytes`; invalid bytes become `U+FFFD`.
+    fn push(&mut self, bytes: &[u8]) -> String {
+        self.pending.extend_from_slice(bytes);
+        let mut out = String::new();
+        loop {
+            match std::str::from_utf8(&self.pending) {
+                Ok(valid) => {
+                    out.push_str(valid);
+                    self.pending.clear();
+                    return out;
+                }
+                Err(error) => {
+                    let valid = error.valid_up_to();
+                    out.push_str(&String::from_utf8_lossy(
+                        self.pending.get(..valid).unwrap_or_default(),
+                    ));
+                    let Some(bad) = error.error_len() else {
+                        // Incomplete at the end: keep it for the next chunk.
+                        self.pending.drain(..valid);
+                        return out;
+                    };
+                    out.push(char::REPLACEMENT_CHARACTER);
+                    self.pending.drain(..valid.saturating_add(bad));
+                }
+            }
+        }
+    }
+}
+
+/// Every command except [`Command::Refresh`], in order: refreshes are interchangeable, so one
+/// stands in for any number, while everything else must still run.
+fn without_refreshes(commands: impl Iterator<Item = Command>) -> Vec<Command> {
+    commands
+        .filter(|command| *command != Command::Refresh)
+        .collect()
+}
+
 fn fetch(client: &Client) -> skie_podman::Result<Snapshot> {
     Ok(Snapshot {
         info: client.info()?,
@@ -350,7 +520,53 @@ fn fetch(client: &Client) -> skie_podman::Result<Snapshot> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Connection, ContainerAction};
+    use super::{Command, Connection, ContainerAction, Utf8Decoder, without_refreshes};
+
+    #[test]
+    fn coalescing_refreshes_keeps_every_other_command_in_order() {
+        let remove = Command::Container {
+            action: ContainerAction::Remove,
+            id: "abc".to_owned(),
+            name: "web".to_owned(),
+        };
+        let queued = vec![
+            Command::Refresh,
+            remove.clone(),
+            Command::Refresh,
+            Command::StopLogs,
+            Command::Shutdown,
+        ];
+        assert_eq!(
+            without_refreshes(queued.into_iter()),
+            [remove, Command::StopLogs, Command::Shutdown],
+            "actions and shutdown survive"
+        );
+    }
+
+    #[test]
+    fn utf8_split_across_chunks_is_reassembled() {
+        let mut decoder = Utf8Decoder::default();
+        let bytes = "héllo ✓".as_bytes();
+        // Split inside the two-byte "é" and inside the three-byte "✓".
+        let (first, rest) = bytes.split_at(2);
+        let (middle, last) = rest.split_at(rest.len().saturating_sub(2));
+        let text = [first, middle, last]
+            .iter()
+            .map(|chunk| decoder.push(chunk))
+            .collect::<String>();
+        assert_eq!(text, "héllo ✓", "no replacement characters");
+    }
+
+    #[test]
+    fn invalid_utf8_is_replaced_and_decoding_continues() {
+        let mut decoder = Utf8Decoder::default();
+        assert_eq!(
+            decoder.push(b"ok\xFFfine"),
+            "ok\u{FFFD}fine",
+            "bad byte replaced"
+        );
+        assert_eq!(decoder.push(b" more"), " more", "decoder recovers");
+    }
 
     #[test]
     fn every_non_running_state_explains_itself() {

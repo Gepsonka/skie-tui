@@ -6,6 +6,7 @@
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use skie_podman::models::{Container, ContainerState, PortMapping};
 
+use crate::detail::Tab;
 use crate::engine::{Command, ContainerAction};
 
 /// What the page is currently asking of the keyboard.
@@ -34,6 +35,15 @@ pub enum KeyResult {
     Handled,
     /// Consumed, and the engine should do something.
     Command(Command),
+    /// Consumed; show a container's detail view on `tab`.
+    Open {
+        /// The container's full id.
+        id: String,
+        /// The container's display name.
+        name: String,
+        /// Which view to start on.
+        tab: Tab,
+    },
 }
 
 /// Selection, filter and prompt state for the container list.
@@ -174,6 +184,8 @@ impl ContainersView {
                 self.select(&rows, rows.len().saturating_sub(1));
             }
             KeyCode::Char('/') => self.mode = Mode::Filtering,
+            KeyCode::Enter | KeyCode::Char('o') => return self.open(all, Tab::Logs),
+            KeyCode::Char('i') => return self.open(all, Tab::Inspect),
             KeyCode::Char('R') | KeyCode::F(5) => return KeyResult::Command(Command::Refresh),
             KeyCode::Esc if !self.filter.is_empty() => self.filter.clear(),
             KeyCode::Char('s') => return self.act(all, ContainerAction::Start),
@@ -190,6 +202,16 @@ impl ContainersView {
             _ => return KeyResult::Ignored,
         }
         KeyResult::Handled
+    }
+
+    /// Open the selected container's detail view on `tab`.
+    fn open(&self, all: &[Container], tab: Tab) -> KeyResult {
+        self.selected(all)
+            .map_or(KeyResult::Handled, |container| KeyResult::Open {
+                id: container.id.clone(),
+                name: container.name().to_owned(),
+                tab,
+            })
     }
 
     /// Turn `action` into a command for the selected container, if it makes sense for its state.
@@ -254,6 +276,7 @@ mod tests {
     use skie_podman::models::{Container, PortMapping};
 
     use super::{ContainersView, KeyResult, Mode, format_ports};
+    use crate::detail::Tab;
     use crate::engine::{Command, ContainerAction};
 
     fn container(id: &str, name: &str, state: &str) -> Container {
@@ -479,6 +502,38 @@ mod tests {
             "y confirms"
         );
         assert_eq!(*view.mode(), Mode::Browsing, "prompt closed");
+    }
+
+    #[test]
+    fn enter_and_i_open_the_selected_container() {
+        let all = sample();
+        let mut view = ContainersView::default();
+        view.handle_key(key(KeyCode::Char('j')), &all);
+        let open = |tab| KeyResult::Open {
+            id: "c2".to_owned(),
+            name: "Mid".to_owned(),
+            tab,
+        };
+        assert_eq!(
+            view.handle_key(key(KeyCode::Enter), &all),
+            open(Tab::Logs),
+            "enter: logs"
+        );
+        assert_eq!(
+            view.handle_key(key(KeyCode::Char('o')), &all),
+            open(Tab::Logs),
+            "o: logs"
+        );
+        assert_eq!(
+            view.handle_key(key(KeyCode::Char('i')), &all),
+            open(Tab::Inspect),
+            "i: inspect"
+        );
+        assert_eq!(
+            view.handle_key(key(KeyCode::Enter), &[]),
+            KeyResult::Handled,
+            "nothing to open in an empty list"
+        );
     }
 
     #[test]

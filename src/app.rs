@@ -6,6 +6,7 @@ use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 use crate::containers::{ContainersView, KeyResult};
+use crate::detail::{Detail, DetailKey, Tab};
 use crate::engine::{Command, Connection, Msg, Snapshot};
 use crate::event::AppEvent;
 use crate::page::Page;
@@ -29,6 +30,10 @@ pub struct App {
     snapshot: Snapshot,
     containers: ContainersView,
     notice: Option<Notice>,
+    /// The open container detail view, which covers the page while it exists.
+    detail: Option<Detail>,
+    /// Source of log stream numbers; each opened detail view gets a new one.
+    next_session: u64,
     commands: Sender<Command>,
 }
 
@@ -42,8 +47,15 @@ impl App {
             snapshot: Snapshot::default(),
             containers: ContainersView::default(),
             notice: None,
+            detail: None,
+            next_session: 1,
             commands,
         }
+    }
+
+    /// The open container detail view, if any.
+    pub const fn detail(&self) -> Option<&Detail> {
+        self.detail.as_ref()
     }
 
     /// The page currently shown.
@@ -119,6 +131,47 @@ impl App {
                     is_error: true,
                 });
             }
+            Msg::Inspect { id, result } => {
+                if let Some(detail) = self.detail.as_mut().filter(|open| open.id() == id) {
+                    detail.set_inspect(result);
+                }
+            }
+            Msg::LogChunk { session, text } => {
+                if let Some(detail) = self.detail_for(session) {
+                    detail.push_logs(&text);
+                }
+            }
+            Msg::LogEnded { session, error } => {
+                if let Some(detail) = self.detail_for(session) {
+                    detail.end_logs(error);
+                }
+            }
+        }
+    }
+
+    /// The open detail view, if it is the one `session` belongs to. Chunks from a stream that
+    /// was closed (or replaced by another container's) must not leak into the current view.
+    fn detail_for(&mut self, session: u64) -> Option<&mut Detail> {
+        self.detail
+            .as_mut()
+            .filter(|open| open.session() == session)
+    }
+
+    /// Open the detail view for a container: start its log stream and fetch its `inspect`.
+    fn open_detail(&mut self, id: String, name: String, tab: Tab) {
+        let session = self.next_session;
+        self.next_session = self.next_session.saturating_add(1);
+        self.detail = Some(Detail::new(id.clone(), name, tab, session));
+        self.send(Command::FollowLogs {
+            session,
+            id: id.clone(),
+        });
+        self.send(Command::Inspect { id });
+    }
+
+    fn close_detail(&mut self) {
+        if self.detail.take().is_some() {
+            self.send(Command::StopLogs);
         }
     }
 
@@ -133,11 +186,21 @@ impl App {
             self.should_quit = true;
             return;
         }
+        if let Some(detail) = self.detail.as_mut() {
+            if detail.handle_key(key) == DetailKey::Close {
+                self.close_detail();
+            }
+            return;
+        }
         if self.page == Page::Containers {
             match self.containers.handle_key(key, &self.snapshot.containers) {
                 KeyResult::Handled => return,
                 KeyResult::Command(command) => {
                     self.send(command);
+                    return;
+                }
+                KeyResult::Open { id, name, tab } => {
+                    self.open_detail(id, name, tab);
                     return;
                 }
                 KeyResult::Ignored => {}
@@ -349,6 +412,140 @@ mod tests {
         assert_eq!(notice.text, "boom", "text kept");
         app.handle_key(press(KeyCode::Char('j')));
         assert!(app.notice().is_none(), "any key dismisses it");
+    }
+
+    #[test]
+    fn enter_opens_the_detail_view_and_starts_logs_and_inspect() {
+        let (mut app, inbox) = app();
+        app.handle_msg(running_with(vec![web()]));
+        app.handle_key(press(KeyCode::Enter));
+        let detail = app.detail().expect("detail open");
+        assert_eq!(detail.name(), "web", "opened on the selected container");
+        let session = detail.session();
+        assert_eq!(
+            inbox.try_recv(),
+            Ok(Command::FollowLogs {
+                session,
+                id: "abc".to_owned()
+            }),
+            "logs requested first"
+        );
+        assert_eq!(
+            inbox.try_recv(),
+            Ok(Command::Inspect {
+                id: "abc".to_owned()
+            }),
+            "then inspect"
+        );
+    }
+
+    #[test]
+    fn keys_go_to_the_detail_view_while_it_is_open() {
+        let (mut app, _inbox) = app();
+        app.handle_msg(running_with(vec![web()]));
+        app.handle_key(press(KeyCode::Enter));
+        for typed in ['l', '3', 'x', 'd'] {
+            app.handle_key(press(KeyCode::Char(typed)));
+        }
+        assert_eq!(
+            app.page(),
+            Page::Containers,
+            "page keys do nothing in the detail view"
+        );
+        assert!(
+            !app.should_quit(),
+            "q is the only way out, and it only closes"
+        );
+        assert!(app.detail().is_some(), "still open");
+    }
+
+    #[test]
+    fn closing_the_detail_view_stops_the_log_stream() {
+        let (mut app, inbox) = app();
+        app.handle_msg(running_with(vec![web()]));
+        app.handle_key(press(KeyCode::Char('i')));
+        app.handle_key(press(KeyCode::Esc));
+        assert!(app.detail().is_none(), "closed");
+        assert!(
+            !app.should_quit(),
+            "esc closes the view instead of quitting"
+        );
+        let sent: Vec<Command> = inbox.try_iter().collect();
+        assert_eq!(
+            sent.last(),
+            Some(&Command::StopLogs),
+            "the stream is closed: {sent:?}"
+        );
+    }
+
+    #[test]
+    fn ctrl_c_still_quits_from_the_detail_view() {
+        let (mut app, _inbox) = app();
+        app.handle_msg(running_with(vec![web()]));
+        app.handle_key(press(KeyCode::Enter));
+        app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+        assert!(app.should_quit(), "ctrl-c always quits");
+    }
+
+    #[test]
+    fn engine_output_reaches_only_the_matching_session() {
+        let (mut app, _inbox) = app();
+        app.handle_msg(running_with(vec![web()]));
+        app.handle_key(press(KeyCode::Enter));
+        let session = app.detail().expect("open").session();
+
+        app.handle_msg(Msg::LogChunk {
+            session: session.saturating_add(1),
+            text: "stale\n".to_owned(),
+        });
+        app.handle_msg(Msg::LogChunk {
+            session,
+            text: "fresh\n".to_owned(),
+        });
+        assert_eq!(
+            app.detail().expect("open").visible_logs(10),
+            ["fresh"],
+            "output from another session is ignored"
+        );
+
+        app.handle_msg(Msg::Inspect {
+            id: "other".to_owned(),
+            result: Ok("{}".to_owned()),
+        });
+        assert_eq!(
+            *app.detail().expect("open").inspect(),
+            crate::detail::Inspect::Loading,
+            "inspect of another container is ignored"
+        );
+        app.handle_msg(Msg::Inspect {
+            id: "abc".to_owned(),
+            result: Ok("{}".to_owned()),
+        });
+        assert_eq!(
+            *app.detail().expect("open").inspect(),
+            crate::detail::Inspect::Ready(vec!["{}".to_owned()]),
+            "inspect of this container is stored"
+        );
+    }
+
+    #[test]
+    fn reopening_uses_a_new_session_so_old_output_cannot_leak_in() {
+        let (mut app, _inbox) = app();
+        app.handle_msg(running_with(vec![web()]));
+        app.handle_key(press(KeyCode::Enter));
+        let first = app.detail().expect("open").session();
+        app.handle_key(press(KeyCode::Esc));
+        app.handle_key(press(KeyCode::Enter));
+        let second = app.detail().expect("open").session();
+        assert_ne!(first, second, "each open gets its own session");
+        app.handle_msg(Msg::LogChunk {
+            session: first,
+            text: "late\n".to_owned(),
+        });
+        assert!(
+            app.detail().expect("open").visible_logs(10).is_empty(),
+            "a late chunk from the closed stream is dropped"
+        );
     }
 
     #[test]

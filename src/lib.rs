@@ -6,12 +6,14 @@
 //! - [`engine`] talks to Podman on background threads and reports back with messages.
 //! - [`app`] owns the state and reacts to key presses and engine messages.
 //! - [`containers`] holds the Containers page's selection, filter and prompts.
+//! - [`detail`] holds a container's log and inspect views.
 //! - [`ui`] turns that state into widgets; it never mutates anything.
 //! - [`event`] merges terminal input and engine reports into one stream.
 //! - [`page`] lists the top-level pages the tab bar switches between.
 
 pub mod app;
 pub mod containers;
+pub mod detail;
 pub mod engine;
 pub mod event;
 pub mod page;

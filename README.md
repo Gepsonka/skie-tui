@@ -28,9 +28,14 @@ native Linux sockets).
 | `j`/`k`, arrows, `g`/`G`         | Move in a list                          |
 | `s` / `x` / `r`                  | Start / stop / restart the container    |
 | `d`, then `y`                    | Remove the container (asks first)       |
+| `Enter`/`o`, `i`                 | Open the container's logs / inspect     |
 | `/`                              | Filter (`Enter` keeps it, `Esc` clears) |
 | `R`, `F5`                        | Refresh now                             |
 | `q`, `Esc`, `Ctrl-C`             | Quit                                    |
+
+In a container's detail view: `Tab` (or `l`/`i`) switches between logs and inspect, `j`/`k`,
+`PgUp`/`PgDn`, `g`/`G` scroll, `f` toggles following the log, `q`/`Esc` goes back. Logs stream live
+(last 1000 lines first, 5000 kept) and have terminal escape codes stripped.
 
 Only the Containers page is implemented so far; the others are placeholders. The list updates
 live from Podman's event stream, with a 30 s fallback refresh.
