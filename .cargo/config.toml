@@ -1,0 +1,4 @@
+[alias]
+# The exact lint gate CI runs; use it before pushing.
+lint = "clippy --workspace --all-targets --all-features --locked -- -D warnings"
+check-all = "check --workspace --all-targets --all-features --locked"
