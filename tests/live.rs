@@ -8,7 +8,9 @@ mod engine {
     use std::sync::mpsc;
     use std::time::Duration;
 
-    use skie_tui::engine::{Command, Connection, Engine, Msg};
+    use std::process::Command;
+
+    use skie_tui::engine::{Command as EngineCommand, Connection, Engine, Msg};
 
     const WAIT: Duration = Duration::from_secs(60);
 
@@ -32,10 +34,10 @@ mod engine {
 
         let commands = engine.commands();
         commands
-            .send(Command::Inspect { id: id.clone() })
+            .send(EngineCommand::Inspect { id: id.clone() })
             .expect("the worker is alive");
         commands
-            .send(Command::FollowLogs {
+            .send(EngineCommand::FollowLogs {
                 session: 41,
                 id: id.clone(),
             })
@@ -76,7 +78,7 @@ mod engine {
 
         // Closing the stream must unblock the reading thread, which then reports the end.
         commands
-            .send(Command::StopLogs)
+            .send(EngineCommand::StopLogs)
             .expect("the worker is alive");
         while !matches!(
             inbox
@@ -84,6 +86,95 @@ mod engine {
                 .expect("the stream closes after StopLogs"),
             Msg::LogEnded { session: 41, .. }
         ) {}
+    }
+
+    /// Runs `podman` with `args`, panicking on failure; only used on throwaway resources.
+    fn podman(args: &[&str]) {
+        let status = Command::new("podman")
+            .args(args)
+            .status()
+            .expect("podman runs");
+        assert!(status.success(), "podman {args:?} failed");
+    }
+
+    /// Waits for the notice that answers an action; a timeout counts as a failure.
+    fn next_notice(inbox: &mpsc::Receiver<Msg>) -> Result<String, String> {
+        loop {
+            match inbox.recv_timeout(WAIT) {
+                Ok(Msg::Done(notice)) => return notice,
+                Ok(_) => {}
+                Err(error) => return Err(format!("no answer: {error}")),
+            }
+        }
+    }
+
+    /// Creates a throwaway network and volume itself (never touching existing ones), has the
+    /// engine remove them, and checks they are gone from the next snapshot.
+    #[test]
+    #[ignore = "needs a running Podman engine"]
+    fn removes_a_network_and_a_volume() {
+        let suffix = std::process::id();
+        let network = format!("skie-tui-live-net-{suffix}");
+        let volume = format!("skie-tui-live-vol-{suffix}");
+        podman(&["network", "create", &network]);
+        podman(&["volume", "create", &volume]);
+
+        let (reports, inbox) = mpsc::channel();
+        let engine = Engine::spawn(None, reports, |msg| msg);
+        let commands = engine.commands();
+
+        commands
+            .send(EngineCommand::RemoveNetwork {
+                name: network.clone(),
+            })
+            .expect("the worker is alive");
+        assert_eq!(
+            next_notice(&inbox),
+            Ok(format!("Removed network {network}")),
+            "network removed"
+        );
+        commands
+            .send(EngineCommand::RemoveVolume {
+                name: volume.clone(),
+            })
+            .expect("the worker is alive");
+        assert_eq!(
+            next_notice(&inbox),
+            Ok(format!("Removed volume {volume}")),
+            "volume removed"
+        );
+
+        // Removing something that no longer exists reports a failure instead of hanging.
+        commands
+            .send(EngineCommand::RemoveVolume {
+                name: volume.clone(),
+            })
+            .expect("the worker is alive");
+        assert!(next_notice(&inbox).is_err(), "a missing volume is an error");
+
+        // The refresh after each action ends with a snapshot that no longer lists them.
+        commands
+            .send(EngineCommand::Refresh)
+            .expect("the worker is alive");
+        let mut last = None;
+        while let Ok(msg) = inbox.recv_timeout(Duration::from_secs(3)) {
+            if let Msg::State {
+                snapshot: Some(snapshot),
+                ..
+            } = msg
+            {
+                last = Some(snapshot);
+            }
+        }
+        let snapshot = last.expect("a snapshot after the refresh");
+        assert!(
+            snapshot.networks.iter().all(|found| found.name != network),
+            "the network is gone"
+        );
+        assert!(
+            snapshot.volumes.iter().all(|found| found.name != volume),
+            "the volume is gone"
+        );
     }
 
     #[test]
@@ -122,7 +213,7 @@ mod engine {
 
         engine
             .commands()
-            .send(Command::Refresh)
+            .send(EngineCommand::Refresh)
             .expect("the worker is alive");
         // The events thread also asks for a refresh when it connects, so any number of states
         // may arrive; what matters is that they keep coming and stay healthy.

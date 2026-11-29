@@ -9,9 +9,11 @@ use crate::containers::{ContainersView, KeyResult};
 use crate::detail::{Detail, DetailKey, Tab};
 use crate::engine::{Command, Connection, Msg, Snapshot};
 use crate::event::AppEvent;
-use crate::images::{ImagesView, KeyResult as ImageKey};
+use crate::images::ImagesView;
+use crate::list::{ListState, PageKey};
 use crate::page::Page;
 use crate::ui;
+use crate::{networks, pods, volumes};
 
 /// A one-line message about something that just happened.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,6 +33,9 @@ pub struct App {
     snapshot: Snapshot,
     containers: ContainersView,
     images: ImagesView,
+    pods: ListState,
+    volumes: ListState,
+    networks: ListState,
     notice: Option<Notice>,
     /// The open container detail view, which covers the page while it exists.
     detail: Option<Detail>,
@@ -49,6 +54,9 @@ impl App {
             snapshot: Snapshot::default(),
             containers: ContainersView::default(),
             images: ImagesView::default(),
+            pods: ListState::default(),
+            volumes: ListState::default(),
+            networks: ListState::default(),
             notice: None,
             detail: None,
             next_session: 1,
@@ -89,6 +97,21 @@ impl App {
     /// The Images page state.
     pub const fn images(&self) -> &ImagesView {
         &self.images
+    }
+
+    /// The Pods page state.
+    pub const fn pods(&self) -> &ListState {
+        &self.pods
+    }
+
+    /// The Volumes page state.
+    pub const fn volumes(&self) -> &ListState {
+        &self.volumes
+    }
+
+    /// The Networks page state.
+    pub const fn networks(&self) -> &ListState {
+        &self.networks
     }
 
     /// The latest notice, until the next key press.
@@ -214,17 +237,27 @@ impl App {
                 KeyResult::Ignored => {}
             }
         }
-        if self.page == Page::Images {
-            match self.images.handle_key(key, &self.snapshot.images) {
-                ImageKey::Handled => return,
-                ImageKey::Command(command) => {
-                    self.send(command);
-                    return;
-                }
-                ImageKey::Ignored => {}
+        match self.page_key(key) {
+            PageKey::Handled => return,
+            PageKey::Command(command) => {
+                self.send(command);
+                return;
             }
+            PageKey::Ignored => {}
         }
         self.handle_global_key(key);
+    }
+
+    /// Offer `key` to the current page's list.
+    fn page_key(&mut self, key: KeyEvent) -> PageKey {
+        let snapshot = &self.snapshot;
+        match self.page {
+            Page::Images => self.images.handle_key(key, &snapshot.images),
+            Page::Pods => pods::handle_key(&mut self.pods, key, &snapshot.pods),
+            Page::Volumes => volumes::handle_key(&mut self.volumes, key, &snapshot.volumes),
+            Page::Networks => networks::handle_key(&mut self.networks, key, &snapshot.networks),
+            Page::Containers | Page::Kubernetes => PageKey::Ignored,
+        }
     }
 
     fn handle_global_key(&mut self, key: KeyEvent) {
@@ -622,6 +655,98 @@ mod tests {
             "digits and h are text in a prompt"
         );
         assert!(!app.should_quit(), "q is text in a prompt");
+    }
+
+    fn app_with(snapshot: Snapshot) -> (App, Receiver<Command>) {
+        let (mut app, inbox) = app();
+        app.handle_msg(Msg::State {
+            connection: Connection::Running,
+            snapshot: Some(Box::new(snapshot)),
+        });
+        (app, inbox)
+    }
+
+    #[test]
+    fn pod_keys_start_stop_and_remove_the_selected_pod() {
+        let (mut app, inbox) = app_with(Snapshot {
+            pods: vec![skie_podman::models::Pod {
+                id: "pod1".to_owned(),
+                name: "api".to_owned(),
+                status: "Exited".to_owned(),
+                ..skie_podman::models::Pod::default()
+            }],
+            ..Snapshot::default()
+        });
+        app.handle_key(press(KeyCode::Char('2')));
+        assert_eq!(app.page(), Page::Pods, "2 is the Pods tab");
+        app.handle_key(press(KeyCode::Char('s')));
+        assert_eq!(
+            inbox.try_recv(),
+            Ok(Command::Pod {
+                action: crate::engine::PodAction::Start,
+                id: "pod1".to_owned(),
+                name: "api".to_owned()
+            }),
+            "s starts an exited pod"
+        );
+        app.handle_key(press(KeyCode::Char('d')));
+        app.handle_key(press(KeyCode::Char('y')));
+        assert_eq!(
+            inbox.try_recv(),
+            Ok(Command::Pod {
+                action: crate::engine::PodAction::Remove,
+                id: "pod1".to_owned(),
+                name: "api".to_owned()
+            }),
+            "d then y removes"
+        );
+    }
+
+    #[test]
+    fn volume_and_network_removal_go_by_name() {
+        let (mut app, inbox) = app_with(Snapshot {
+            volumes: vec![skie_podman::models::Volume {
+                name: "pgdata".to_owned(),
+                ..skie_podman::models::Volume::default()
+            }],
+            networks: vec![skie_podman::models::Network {
+                name: "app-net".to_owned(),
+                id: "generated-id".to_owned(),
+                ..skie_podman::models::Network::default()
+            }],
+            ..Snapshot::default()
+        });
+        app.handle_key(press(KeyCode::Char('4')));
+        app.handle_key(press(KeyCode::Char('d')));
+        app.handle_key(press(KeyCode::Char('y')));
+        assert_eq!(
+            inbox.try_recv(),
+            Ok(Command::RemoveVolume {
+                name: "pgdata".to_owned()
+            }),
+            "volume"
+        );
+        app.handle_key(press(KeyCode::Char('5')));
+        app.handle_key(press(KeyCode::Char('d')));
+        app.handle_key(press(KeyCode::Char('y')));
+        assert_eq!(
+            inbox.try_recv(),
+            Ok(Command::RemoveNetwork {
+                name: "app-net".to_owned()
+            }),
+            "network"
+        );
+    }
+
+    #[test]
+    fn each_page_keeps_its_own_filter_and_selection() {
+        let (mut app, _inbox) = app_with(Snapshot::default());
+        app.handle_key(press(KeyCode::Char('2')));
+        app.handle_key(press(KeyCode::Char('/')));
+        app.handle_key(press(KeyCode::Char('x')));
+        assert_eq!(app.pods().filter(), "x", "typed into the pods filter");
+        assert_eq!(app.volumes().filter(), "", "volumes are untouched");
+        assert_eq!(app.containers().filter(), "", "containers are untouched");
     }
 
     #[test]

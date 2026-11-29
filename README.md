@@ -26,8 +26,8 @@ native Linux sockets).
 | `Tab`/`Shift-Tab`, `h`/`l`       | Switch page                             |
 | `1`-`6`                          | Jump to a page                          |
 | `j`/`k`, arrows, `g`/`G`         | Move in a list                          |
-| `s` / `x` / `r`                  | Start / stop / restart the container    |
-| `d`, then `y`                    | Remove the container or image (asks first) |
+| `s` / `x` / `r`                  | Start / stop / restart a container (`r`: not pods) |
+| `d`, then `y`                    | Remove the selected row (asks first)    |
 | `Enter`/`o`, `i`                 | Open the container's logs / inspect     |
 | `/`                              | Filter (`Enter` keeps it, `Esc` clears) |
 | `R`, `F5`                        | Refresh now                             |
@@ -38,8 +38,10 @@ In a container's detail view: `Tab` (or `l`/`i`) switches between logs and inspe
 `PgUp`/`PgDn`, `g`/`G` scroll, `f` toggles following the log, `q`/`Esc` goes back. Logs stream live
 (last 1000 lines first, 5000 kept) and have terminal escape codes stripped.
 
-Containers and Images are implemented so far; the other pages are placeholders. Removing an
-image is not forced, so an image that containers still use is refused with a message. The list updates
+Containers, Pods, Images, Volumes and Networks are implemented (list, filter and the actions
+above); Kubernetes is a placeholder. Removing a pod removes its containers too (the prompt says
+so). Removing an image, volume or network is not forced, so one that is still in use is refused
+with a message. Creating volumes, networks and pods is not implemented yet. The list updates
 live from Podman's event stream, with a 30 s fallback refresh.
 
 ## Layout
@@ -49,7 +51,7 @@ live from Podman's event stream, with a 30 s fallback refresh.
 | `engine`     | Background threads that talk to Podman; the UI only sees messages.         |
 | `app`        | State and event handling; the only place state changes.                    |
 | `list`       | Selection, filter and prompts shared by every list page (pure).            |
-| `containers`, `images` | Each page's rows and actions (pure, no terminal needed).         |
+| `containers`, `images`, `pods`, `volumes`, `networks` | Each page's rows and actions (pure, no terminal needed). |
 | `fmt`        | Sizes and ages for display.                                                |
 | `ui`         | Pure rendering from state to widgets, tested on `TestBackend`.             |
 | `event`      | Merges terminal input and engine reports into one stream.                  |

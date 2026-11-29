@@ -6,7 +6,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use skie_podman::models::Image;
 
 use crate::engine::Command;
-use crate::list::{ListKey, ListState, Mode, Row};
+use crate::list::{ListKey, ListState, Mode, PageKey as KeyResult, Row};
 
 impl Row for Image {
     fn id(&self) -> &str {
@@ -26,17 +26,6 @@ impl Row for Image {
             .chain([self.short_id()])
             .any(|field| field.to_lowercase().contains(needle))
     }
-}
-
-/// How the page dealt with a key press.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum KeyResult {
-    /// Not for this page; the caller may treat it as a global key.
-    Ignored,
-    /// Consumed, nothing else to do.
-    Handled,
-    /// Consumed, and the engine should do something.
-    Command(Command),
 }
 
 /// Selection, filter and prompt state for the image list.

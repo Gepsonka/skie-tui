@@ -3,6 +3,8 @@
 mod containers;
 mod detail;
 mod images;
+mod lists;
+mod table;
 
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Flex, Layout, Rect};
@@ -60,8 +62,11 @@ fn render_body(app: &App, frame: &mut Frame<'_>, area: Rect) {
     match app.page() {
         Page::Containers => containers::render(app, frame, area),
         Page::Images => images::render(app, frame, area),
-        other => {
-            let message = Paragraph::new(format!("{} is not implemented yet.", other.title()))
+        Page::Pods => lists::pods(app, frame, area),
+        Page::Volumes => lists::volumes(app, frame, area),
+        Page::Networks => lists::networks(app, frame, area),
+        Page::Kubernetes => {
+            let message = Paragraph::new("Kubernetes is not implemented yet.")
                 .alignment(Alignment::Center)
                 .block(Block::new().borders(Borders::LEFT | Borders::RIGHT | Borders::BOTTOM));
             frame.render_widget(message, area);
@@ -102,7 +107,10 @@ fn help(app: &App) -> &'static str {
     let mode = match app.page() {
         Page::Containers => app.containers().mode(),
         Page::Images => app.images().mode(),
-        _ => return " Tab/Shift-Tab or h/l: switch page   1-6: jump   q/Esc: quit ",
+        Page::Pods => app.pods().mode(),
+        Page::Volumes => app.volumes().mode(),
+        Page::Networks => app.networks().mode(),
+        Page::Kubernetes => return " Tab/Shift-Tab or h/l: switch page   1-6: jump   q/Esc: quit ",
     };
     match mode {
         Mode::Filtering => " type to filter   Enter: keep   Esc: clear ",
@@ -141,7 +149,9 @@ mod tests {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-    use skie_podman::models::{Container, Image, PortMapping};
+    use skie_podman::models::{
+        Container, Image, Network, Pod, PodContainer, PortMapping, Subnet, Volume,
+    };
 
     use super::render;
     use crate::app::App;
@@ -272,9 +282,12 @@ mod tests {
     #[test]
     fn other_pages_are_placeholders() {
         let mut app = connected(Vec::new());
-        app.handle_key(KeyEvent::new(KeyCode::Char('2'), KeyModifiers::NONE));
+        app.handle_key(KeyEvent::new(KeyCode::Char('6'), KeyModifiers::NONE));
         let text = screen(&app, 100, 10);
-        assert!(text.contains("Pods is not implemented yet."), "{text}");
+        assert!(
+            text.contains("Kubernetes is not implemented yet."),
+            "{text}"
+        );
     }
 
     #[test]
@@ -410,6 +423,139 @@ mod tests {
         app.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE));
         let text = screen(&app, 120, 12);
         assert!(text.contains("Remove alpine:3.20? (y/N)"), "{text}");
+    }
+
+    fn pod(name: &str, status: &str) -> Pod {
+        Pod {
+            id: format!("pod-id-{name}-0123456789"),
+            name: name.to_owned(),
+            status: status.to_owned(),
+            created: "2026-11-27T00:13:48+01:00".to_owned(),
+            containers: vec![PodContainer::default(), PodContainer::default()],
+            ..Pod::default()
+        }
+    }
+
+    fn on_page(snapshot: Snapshot, digit: char) -> App {
+        let mut app = with_snapshot(snapshot);
+        app.handle_key(KeyEvent::new(KeyCode::Char(digit), KeyModifiers::NONE));
+        app
+    }
+
+    #[test]
+    fn pods_are_listed_with_status_and_container_count() {
+        let app = on_page(
+            Snapshot {
+                pods: vec![pod("api", "Running"), pod("worker", "Exited")],
+                ..Snapshot::default()
+            },
+            '2',
+        );
+        let text = screen(&app, 120, 12);
+        for expected in [
+            "Pods (2/2)",
+            "api",
+            "worker",
+            "Running",
+            "Exited",
+            "pod-id-api-0",
+            "ago",
+        ] {
+            assert!(text.contains(expected), "{expected} missing from {text}");
+        }
+    }
+
+    #[test]
+    fn removing_a_pod_warns_that_its_containers_go_too() {
+        let mut app = on_page(
+            Snapshot {
+                pods: vec![pod("api", "Running")],
+                ..Snapshot::default()
+            },
+            '2',
+        );
+        app.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE));
+        let text = screen(&app, 120, 12);
+        assert!(
+            text.contains("Remove pod api and its containers?"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn volumes_are_listed_with_driver_and_mountpoint() {
+        let volume = Volume {
+            name: "pgdata".to_owned(),
+            driver: "local".to_owned(),
+            mountpoint: "/var/lib/containers/pgdata/_data".to_owned(),
+            created_at: "2026-11-27T00:13:48+01:00".to_owned(),
+            ..Volume::default()
+        };
+        let app = on_page(
+            Snapshot {
+                volumes: vec![volume],
+                ..Snapshot::default()
+            },
+            '4',
+        );
+        let text = screen(&app, 120, 12);
+        for expected in [
+            "Volumes (1/1)",
+            "pgdata",
+            "local",
+            "/var/lib/containers/pgdata/_data",
+        ] {
+            assert!(text.contains(expected), "{expected} missing from {text}");
+        }
+    }
+
+    #[test]
+    fn networks_are_listed_with_subnets_and_options() {
+        let network = Network {
+            name: "app-net".to_owned(),
+            driver: "bridge".to_owned(),
+            subnets: vec![Subnet {
+                subnet: "10.89.0.0/24".to_owned(),
+                gateway: "10.89.0.1".to_owned(),
+            }],
+            dns_enabled: true,
+            ..Network::default()
+        };
+        let app = on_page(
+            Snapshot {
+                networks: vec![network],
+                ..Snapshot::default()
+            },
+            '5',
+        );
+        let text = screen(&app, 120, 12);
+        for expected in ["Networks (1/1)", "app-net", "bridge", "10.89.0.0/24", "dns"] {
+            assert!(text.contains(expected), "{expected} missing from {text}");
+        }
+    }
+
+    #[test]
+    fn empty_lists_say_so_and_a_filter_with_no_match_says_that() {
+        for (digit, expected) in [
+            ('2', "No pods yet."),
+            ('4', "No volumes yet."),
+            ('5', "No networks yet."),
+        ] {
+            let text = screen(&on_page(Snapshot::default(), digit), 100, 10);
+            assert!(text.contains(expected), "{expected} missing from {text}");
+        }
+        let mut app = on_page(
+            Snapshot {
+                pods: vec![pod("api", "Running")],
+                ..Snapshot::default()
+            },
+            '2',
+        );
+        for typed in "/zzz".chars() {
+            app.handle_key(KeyEvent::new(KeyCode::Char(typed), KeyModifiers::NONE));
+        }
+        let text = screen(&app, 100, 10);
+        assert!(text.contains("No pods match the filter."), "{text}");
     }
 
     #[test]

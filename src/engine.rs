@@ -18,7 +18,7 @@ use std::thread;
 use std::time::Duration;
 
 use skie_podman::events::{self, Update};
-use skie_podman::models::{Container, Image, Info};
+use skie_podman::models::{Container, Image, Info, Network, Pod, Volume};
 use skie_podman::{CancelHandle, Client, LogOptions, LogStream, machine};
 
 /// How often to refresh when no event arrived (events normally trigger refreshes sooner).
@@ -74,6 +74,12 @@ pub struct Snapshot {
     pub containers: Vec<Container>,
     /// Local images.
     pub images: Vec<Image>,
+    /// Pods.
+    pub pods: Vec<Pod>,
+    /// Named volumes.
+    pub volumes: Vec<Volume>,
+    /// Container networks.
+    pub networks: Vec<Network>,
 }
 
 /// What can be done to a container.
@@ -111,6 +117,37 @@ impl ContainerAction {
     }
 }
 
+/// What can be done to a pod.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PodAction {
+    /// Start all of the pod's containers.
+    Start,
+    /// Stop all of the pod's containers.
+    Stop,
+    /// Remove the pod and its containers.
+    Remove,
+}
+
+impl PodAction {
+    /// Past-tense verb for notices ("Stopped web").
+    pub const fn past_tense(self) -> &'static str {
+        match self {
+            Self::Start => "Started",
+            Self::Stop => "Stopped",
+            Self::Remove => "Removed",
+        }
+    }
+
+    /// Imperative verb for failures ("Could not stop web").
+    pub const fn verb(self) -> &'static str {
+        match self {
+            Self::Start => "start",
+            Self::Stop => "stop",
+            Self::Remove => "remove",
+        }
+    }
+}
+
 /// A request from the UI to the worker.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
@@ -123,6 +160,25 @@ pub enum Command {
         /// The container's full id.
         id: String,
         /// The container's display name.
+        name: String,
+    },
+    /// Run `action` on the pod `id`, then refresh. `name` is only for the notice.
+    Pod {
+        /// What to do.
+        action: PodAction,
+        /// The pod's full id.
+        id: String,
+        /// The pod's display name.
+        name: String,
+    },
+    /// Remove a volume (not forced: one in use is refused), then refresh.
+    RemoveVolume {
+        /// The volume's name, which is also its id.
+        name: String,
+    },
+    /// Remove a network (not forced: one in use is refused), then refresh.
+    RemoveNetwork {
+        /// The network's name.
         name: String,
     },
     /// Remove an image, then refresh. `name` is only for the notice.
@@ -304,6 +360,23 @@ impl Worker {
                 Command::Container { action, id, name } => {
                     self.act(action, &id, &name) && self.refresh()
                 }
+                Command::Pod { action, id, name } => {
+                    self.act_on_pod(action, &id, &name) && self.refresh()
+                }
+                Command::RemoveVolume { name } => {
+                    self.report(
+                        &format!("Removed volume {name}"),
+                        &format!("remove volume {name}"),
+                        |client| client.remove_volume(&name, false),
+                    ) && self.refresh()
+                }
+                Command::RemoveNetwork { name } => {
+                    self.report(
+                        &format!("Removed network {name}"),
+                        &format!("remove network {name}"),
+                        |client| client.remove_network(&name, false),
+                    ) && self.refresh()
+                }
                 Command::RemoveImage { id, name } => {
                     self.remove_image(&id, &name) && self.refresh()
                 }
@@ -383,41 +456,61 @@ impl Worker {
         *self.client.lock().unwrap_or_else(PoisonError::into_inner) = client;
     }
 
-    /// Run a container action and report its outcome. `false` means the UI is gone.
+    /// Run `call` against the connected client and report the outcome as a notice: `done` on
+    /// success, "Could not `failed`: why" otherwise. `false` means the UI is gone.
+    fn report(
+        &self,
+        done: &str,
+        failed: &str,
+        call: impl FnOnce(&Client) -> skie_podman::Result<()>,
+    ) -> bool {
+        let outcome = self.current_client().map_or_else(
+            || Err("Podman is not connected".to_owned()),
+            |client| call(&client).map_err(|error| error.to_string()),
+        );
+        let notice = match outcome {
+            Ok(()) => Ok(done.to_owned()),
+            Err(error) => Err(format!("Could not {failed}: {error}")),
+        };
+        (self.send)(Msg::Done(notice))
+    }
+
+    /// Run a container action and report its outcome.
     fn act(&self, action: ContainerAction, id: &str, name: &str) -> bool {
-        let result = match self.current_client() {
-            None => Err("Podman is not connected".to_owned()),
-            Some(client) => match action {
+        self.report(
+            &format!("{} {name}", action.past_tense()),
+            &format!("{} {name}", action.verb()),
+            |client| match action {
                 ContainerAction::Start => client.start_container(id),
                 ContainerAction::Stop => client.stop_container(id),
                 ContainerAction::Restart => client.restart_container(id),
                 ContainerAction::Remove => client.remove_container(id, true),
-            }
-            .map_err(|error| error.to_string()),
-        };
-        let report = match result {
-            Ok(()) => Ok(format!("{} {name}", action.past_tense())),
-            Err(error) => Err(format!("Could not {} {name}: {error}", action.verb())),
-        };
-        (self.send)(Msg::Done(report))
+            },
+        )
     }
 
-    /// Remove an image and report the outcome. `false` means the UI is gone.
-    fn remove_image(&self, id: &str, name: &str) -> bool {
-        let result = self.current_client().map_or_else(
-            || Err("Podman is not connected".to_owned()),
-            |client| {
-                // Not forced: an image that containers use must not vanish from under them.
-                client
-                    .remove_image(id, false)
-                    .map_err(|error| error.to_string())
+    /// Run a pod action and report its outcome.
+    fn act_on_pod(&self, action: PodAction, id: &str, name: &str) -> bool {
+        self.report(
+            &format!("{} pod {name}", action.past_tense()),
+            &format!("{} pod {name}", action.verb()),
+            |client| match action {
+                PodAction::Start => client.start_pod(id),
+                PodAction::Stop => client.stop_pod(id),
+                // Confirmed by the user, who was told the pod's containers go with it.
+                PodAction::Remove => client.remove_pod(id, true),
             },
-        );
-        let report = match result {
-            Ok(()) => Ok(format!("Removed {name}")),
-            Err(error) => Err(format!("Could not remove {name}: {error}")),
-        };
-        (self.send)(Msg::Done(report))
+        )
+    }
+
+    /// Remove an image and report the outcome.
+    fn remove_image(&self, id: &str, name: &str) -> bool {
+        // Not forced: an image that containers use must not vanish from under them.
+        self.report(
+            &format!("Removed {name}"),
+            &format!("remove {name}"),
+            |client| client.remove_image(id, false),
+        )
     }
 
     /// Start pulling `reference` on its own thread, so the worker keeps serving other commands.
@@ -574,6 +667,9 @@ fn fetch(client: &Client) -> skie_podman::Result<Snapshot> {
             .filter(|container| !container.is_infra)
             .collect(),
         images: client.images()?,
+        pods: client.pods()?,
+        volumes: client.volumes()?,
+        networks: client.networks()?,
     })
 }
 

@@ -6,6 +6,8 @@
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
+use crate::engine::Command;
+
 /// What a list page needs to know about one of its rows.
 pub trait Row {
     /// A stable identity; the selection follows it across refreshes.
@@ -53,6 +55,38 @@ pub enum ListKey {
     },
     /// The user submitted the text prompt.
     Submitted(String),
+}
+
+/// How a list page dealt with a key press.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PageKey {
+    /// Not for this page; the caller may treat it as a global key.
+    Ignored,
+    /// Consumed, nothing else to do.
+    Handled,
+    /// Consumed, and the engine should do something.
+    Command(Command),
+}
+
+/// Handle a key on a list page that needs nothing beyond the shared behaviour plus a few keys
+/// of its own.
+///
+/// `remove` turns a confirmed removal into the page's command; `own` interprets any key the
+/// shared list handling left alone (it is never called for Ctrl combinations).
+pub fn dispatch<T: Row>(
+    list: &mut ListState,
+    key: KeyEvent,
+    all: &[T],
+    remove: fn(String, String) -> Command,
+    own: fn(&mut ListState, KeyEvent, &[T]) -> PageKey,
+) -> PageKey {
+    match list.handle_key(key, all) {
+        ListKey::Handled | ListKey::Submitted(_) => PageKey::Handled,
+        ListKey::Refresh => PageKey::Command(Command::Refresh),
+        ListKey::Remove { id, name } => PageKey::Command(remove(id, name)),
+        ListKey::Unhandled if key.modifiers.contains(KeyModifiers::CONTROL) => PageKey::Ignored,
+        ListKey::Unhandled => own(list, key, all),
+    }
 }
 
 /// Selection, filter and prompt state for one list.
