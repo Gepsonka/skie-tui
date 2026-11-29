@@ -3,6 +3,7 @@
 mod containers;
 mod detail;
 mod form;
+mod help;
 mod images;
 mod lists;
 mod table;
@@ -49,6 +50,10 @@ pub fn render(app: &App, frame: &mut Frame<'_>) {
 }
 
 fn render_body(app: &App, frame: &mut Frame<'_>, area: Rect) {
+    if app.help_open() {
+        help::render(app.page(), frame, area);
+        return;
+    }
     if let Some(open) = app.form() {
         form::render(open, frame, area);
         return;
@@ -108,6 +113,9 @@ fn status_line(app: &App) -> Paragraph<'static> {
 
 /// The key hints for the current screen.
 fn help(app: &App) -> Cow<'static, str> {
+    if app.help_open() {
+        return Cow::Borrowed(help::HELP);
+    }
     app.form().map_or_else(
         || Cow::Borrowed(page_help(app)),
         |open| Cow::Owned(form::help(open)),
@@ -689,10 +697,35 @@ mod tests {
     }
 
     #[test]
+    fn the_help_overlay_lists_the_current_pages_keys() {
+        let mut app = on_page(Snapshot::default(), '4');
+        app.handle_key(KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE));
+        let text = screen(&app, 100, 30);
+        for expected in [
+            "Keys · Volumes",
+            "delete ALL unused volumes",
+            "filter",
+            "Everywhere",
+            "any key: close help",
+        ] {
+            assert!(text.contains(expected), "{expected} missing from {text}");
+        }
+        assert!(
+            !text.contains("start / stop / restart"),
+            "container keys are not shown: {text}"
+        );
+    }
+
+    #[test]
     fn tiny_terminals_do_not_panic() {
         let app = connected(vec![container("web", "running")]);
         for (width, height) in [(0, 0), (1, 1), (5, 2), (20, 3), (30, 6)] {
             let _ = screen(&app, width, height);
+        }
+        let mut with_help = connected(Vec::new());
+        with_help.handle_key(KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE));
+        for (width, height) in [(0, 0), (1, 1), (5, 3), (20, 5), (30, 8)] {
+            let _ = screen(&with_help, width, height);
         }
         let mut with_form = connected(Vec::new());
         with_form.handle_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE));

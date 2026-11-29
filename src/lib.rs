@@ -9,6 +9,7 @@
 //! - [`list`] is the selection, filter and prompt state every list page shares; [`containers`],
 //!   [`images`], [`pods`], [`volumes`] and [`networks`] add each page's rows and actions.
 //! - [`fmt`] formats sizes and ages for display.
+//! - [`help`] is the key reference behind `?`.
 //! - [`form`] is the generic form state and [`forms`] the concrete create/run forms.
 //! - [`detail`] holds a container's log and inspect views.
 //! - [`ui`] turns that state into widgets; it never mutates anything.
@@ -23,6 +24,7 @@ pub mod event;
 pub mod fmt;
 pub mod form;
 pub mod forms;
+pub mod help;
 pub mod images;
 pub mod list;
 pub mod networks;

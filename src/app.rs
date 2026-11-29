@@ -12,7 +12,7 @@ use crate::event::AppEvent;
 use crate::form::{Form, FormKey};
 use crate::forms::{self, FormKind};
 use crate::images::ImagesView;
-use crate::list::{ListState, PageKey};
+use crate::list::{ListState, Mode, PageKey};
 use crate::page::Page;
 use crate::ui;
 use crate::{networks, pods, volumes};
@@ -50,6 +50,8 @@ pub struct App {
     detail: Option<Detail>,
     /// The open form, which covers everything else while it exists.
     form: Option<ActiveForm>,
+    /// Whether the key reference is showing.
+    help_open: bool,
     /// Source of log stream numbers; each opened detail view gets a new one.
     next_session: u64,
     commands: Sender<Command>,
@@ -71,9 +73,15 @@ impl App {
             notice: None,
             detail: None,
             form: None,
+            help_open: false,
             next_session: 1,
             commands,
         }
+    }
+
+    /// Whether the key reference is showing.
+    pub const fn help_open(&self) -> bool {
+        self.help_open
     }
 
     /// The open form, if any.
@@ -278,6 +286,17 @@ impl App {
             }
             return;
         }
+        if self.help_open {
+            self.help_open = false;
+            return;
+        }
+        if key.code == KeyCode::Char('?')
+            && !key.modifiers.contains(KeyModifiers::CONTROL)
+            && !self.typing()
+        {
+            self.help_open = true;
+            return;
+        }
         if self.page == Page::Containers {
             match self.containers.handle_key(key, &self.snapshot.containers) {
                 KeyResult::Handled => return,
@@ -313,6 +332,19 @@ impl App {
             PageKey::Ignored => {}
         }
         self.handle_global_key(key);
+    }
+
+    /// Whether the current page is collecting text, in which `?` is a character like any other.
+    const fn typing(&self) -> bool {
+        let mode = match self.page {
+            Page::Containers => self.containers.mode(),
+            Page::Images => self.images.mode(),
+            Page::Pods => self.pods.mode(),
+            Page::Volumes => self.volumes.mode(),
+            Page::Networks => self.networks.mode(),
+            Page::Kubernetes => return false,
+        };
+        matches!(mode, Mode::Filtering | Mode::Prompting(_))
     }
 
     /// Offer `key` to the current page's list.
@@ -907,6 +939,51 @@ mod tests {
         let (mut app, _inbox) = app_with(Snapshot::default());
         app.handle_key(press(KeyCode::Char('n')));
         assert!(app.form().is_some(), "form open on the containers page");
+        app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+        assert!(app.should_quit(), "ctrl-c always quits");
+    }
+
+    #[test]
+    fn question_mark_opens_help_and_any_key_closes_it_without_acting() {
+        let (mut app, inbox) = app_with(Snapshot::default());
+        app.handle_key(press(KeyCode::Char('?')));
+        assert!(app.help_open(), "opened");
+        app.handle_key(press(KeyCode::Char('q')));
+        assert!(!app.help_open(), "closed by any key");
+        assert!(!app.should_quit(), "the closing key is not also acted on");
+        app.handle_key(press(KeyCode::Char('?')));
+        app.handle_key(press(KeyCode::Char('2')));
+        assert_eq!(
+            app.page(),
+            Page::Containers,
+            "a digit closes help instead of switching page"
+        );
+        assert!(inbox.try_recv().is_err(), "nothing was sent");
+    }
+
+    #[test]
+    fn question_mark_is_text_while_filtering_or_in_a_form() {
+        let (mut app, _inbox) = app_with(Snapshot::default());
+        app.handle_key(press(KeyCode::Char('/')));
+        app.handle_key(press(KeyCode::Char('?')));
+        assert!(!app.help_open(), "not while filtering");
+        assert_eq!(app.containers().filter(), "?", "typed into the filter");
+        app.handle_key(press(KeyCode::Esc));
+
+        app.handle_key(press(KeyCode::Char('n')));
+        app.handle_key(press(KeyCode::Char('?')));
+        assert!(!app.help_open(), "not in a form");
+        assert_eq!(
+            app.form().map(|form| form.text("image")),
+            Some("?"),
+            "typed into the form"
+        );
+    }
+
+    #[test]
+    fn ctrl_c_quits_even_with_help_open() {
+        let (mut app, _inbox) = app_with(Snapshot::default());
+        app.handle_key(press(KeyCode::Char('?')));
         app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
         assert!(app.should_quit(), "ctrl-c always quits");
     }
