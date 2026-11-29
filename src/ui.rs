@@ -2,9 +2,12 @@
 
 mod containers;
 mod detail;
+mod form;
 mod images;
 mod lists;
 mod table;
+
+use std::borrow::Cow;
 
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Flex, Layout, Rect};
@@ -46,6 +49,10 @@ pub fn render(app: &App, frame: &mut Frame<'_>) {
 }
 
 fn render_body(app: &App, frame: &mut Frame<'_>, area: Rect) {
+    if let Some(open) = app.form() {
+        form::render(open, frame, area);
+        return;
+    }
     // An open container view stays readable even if the engine drops out underneath it.
     if let Some(open) = app.detail() {
         detail::render(open, frame, area);
@@ -99,7 +106,15 @@ fn status_line(app: &App) -> Paragraph<'static> {
     Paragraph::new(text)
 }
 
-fn help(app: &App) -> &'static str {
+/// The key hints for the current screen.
+fn help(app: &App) -> Cow<'static, str> {
+    app.form().map_or_else(
+        || Cow::Borrowed(page_help(app)),
+        |open| Cow::Owned(form::help(open)),
+    )
+}
+
+fn page_help(app: &App) -> &'static str {
     use crate::list::Mode;
     if let Some(open) = app.detail() {
         return detail::help(open);
@@ -118,16 +133,16 @@ fn help(app: &App) -> &'static str {
         Mode::ConfirmRemove { .. } => " y: remove   any other key: cancel ",
         Mode::ConfirmPrune => " y: prune   any other key: cancel ",
         Mode::Browsing if matches!(app.page(), Page::Volumes | Page::Networks) => {
-            " j/k move  Enter inspect  d remove  P prune unused  / filter  q quit "
+            " j/k move  Enter inspect  n new  d remove  P prune unused  / filter  q quit "
         }
         Mode::Browsing if app.page() == Page::Pods => {
-            " j/k move  Enter inspect  s start  x stop  d remove  / filter  q quit "
+            " j/k move  Enter inspect  n new  s start  x stop  d remove  / filter  q quit "
         }
         Mode::Browsing if app.page() == Page::Images => {
-            " j/k move  p pull  d remove  / filter  R refresh  Tab page  q quit "
+            " j/k move  Enter run  p pull  d remove  / filter  R refresh  Tab page  q quit "
         }
         Mode::Browsing => {
-            " j/k move  Enter logs  i inspect  s/x/r start/stop/restart  d remove  / filter  q quit "
+            " j/k move  Enter logs  i inspect  n new  s/x/r start/stop/restart  d remove  / filter  q quit "
         }
     }
 }
@@ -628,10 +643,61 @@ mod tests {
     }
 
     #[test]
+    fn the_run_form_shows_fields_values_hints_and_the_error() {
+        let mut app = connected(Vec::new());
+        app.handle_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE));
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        for typed in "nginx".chars() {
+            app.handle_key(KeyEvent::new(KeyCode::Char(typed), KeyModifiers::NONE));
+        }
+        let text = screen(&app, 110, 20);
+        for expected in [
+            "Run a container",
+            "Image",
+            "nginx",
+            "Name",
+            "Ports",
+            "host:container",
+            "Remove when it exits",
+            "[ ]",
+            "Image is required",
+        ] {
+            assert!(text.contains(expected), "{expected} missing from {text}");
+        }
+        assert!(
+            text.contains("Enter: run"),
+            "key hints name the action: {text}"
+        );
+    }
+
+    #[test]
+    fn a_long_form_scrolls_to_keep_the_focused_field_visible() {
+        let mut app = connected(Vec::new());
+        app.handle_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE));
+        for _ in 0..10 {
+            app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        }
+        let text = screen(&app, 100, 9);
+        assert!(
+            text.contains("Remove when it exits"),
+            "last field visible: {text}"
+        );
+        assert!(
+            !text.contains("Image  "),
+            "first field scrolled away: {text}"
+        );
+    }
+
+    #[test]
     fn tiny_terminals_do_not_panic() {
         let app = connected(vec![container("web", "running")]);
         for (width, height) in [(0, 0), (1, 1), (5, 2), (20, 3), (30, 6)] {
             let _ = screen(&app, width, height);
+        }
+        let mut with_form = connected(Vec::new());
+        with_form.handle_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE));
+        for (width, height) in [(0, 0), (1, 1), (5, 3), (20, 5), (30, 8)] {
+            let _ = screen(&with_form, width, height);
         }
     }
 }

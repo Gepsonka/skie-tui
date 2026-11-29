@@ -28,7 +28,10 @@ native Linux sockets).
 | `j`/`k`, arrows, `g`/`G`         | Move in a list                          |
 | `s` / `x` / `r`                  | Start / stop / restart a container (`r`: not pods) |
 | `d`, then `y`                    | Remove the selected row (asks first)    |
-| `Enter`/`o`, `i`                 | Open the container's logs / inspect     |
+| `Enter`/`o`, `i`                 | Open a container's logs / inspect; inspect a pod, volume or network |
+| `n`                              | New: run a container, create a pod, volume or network |
+| `Enter`/`r` (Images)             | Run a container from the selected image |
+| `P` (Volumes, Networks)          | Prune everything unused (asks first)    |
 | `/`                              | Filter (`Enter` keeps it, `Esc` clears) |
 | `R`, `F5`                        | Refresh now                             |
 | `p` (Images)                     | Pull an image (type a reference, `Enter`) |
@@ -38,10 +41,15 @@ In a container's detail view: `Tab` (or `l`/`i`) switches between logs and inspe
 `PgUp`/`PgDn`, `g`/`G` scroll, `f` toggles following the log, `q`/`Esc` goes back. Logs stream live
 (last 1000 lines first, 5000 kept) and have terminal escape codes stripped.
 
-Containers, Pods, Images, Volumes and Networks are implemented (list, filter and the actions
-above); Kubernetes is a placeholder. Removing a pod removes its containers too (the prompt says
+Containers, Pods, Images, Volumes and Networks are implemented (list, filter, create, inspect and
+the actions above); Kubernetes is a placeholder. Removing a pod removes its containers too (the prompt says
 so). Removing an image, volume or network is not forced, so one that is still in use is refused
-with a message. Creating volumes, networks and pods is not implemented yet. The list updates
+with a message. Pruning volumes deletes their data, which the prompt says.
+
+Forms (`n`): `Tab`/`Shift-Tab` or arrows move between fields, `Space` flips a toggle, `Ctrl-U`
+clears a field, `Enter` submits and `Esc` cancels. A mistake is shown in red and the form stays
+open. Lists are comma-separated (`8080:80, 9090:90`, `KEY=value, OTHER=value`, `/host:/ctr:ro,
+name:/ctr`). Running a container pulls its image first if the engine does not have it. The list updates
 live from Podman's event stream, with a 30 s fallback refresh.
 
 ## Layout
@@ -53,6 +61,7 @@ live from Podman's event stream, with a 30 s fallback refresh.
 | `list`       | Selection, filter and prompts shared by every list page (pure).            |
 | `containers`, `images`, `pods`, `volumes`, `networks` | Each page's rows and actions (pure, no terminal needed). |
 | `fmt`        | Sizes and ages for display.                                                |
+| `form`, `forms` | Generic form state; the concrete forms and their parsing (pure).      |
 | `ui`         | Pure rendering from state to widgets, tested on `TestBackend`.             |
 | `event`      | Merges terminal input and engine reports into one stream.                  |
 | `page`       | The top-level pages shown in the tab bar.                                  |

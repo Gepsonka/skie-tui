@@ -4,6 +4,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use skie_podman::models::Pod;
 
 use crate::engine::{Command, PodAction, Resource};
+use crate::forms::FormKind;
 use crate::list::{ListState, PageKey, Row, dispatch};
 
 impl Row for Pod {
@@ -47,6 +48,7 @@ fn own_key(list: &mut ListState, key: KeyEvent, all: &[Pod]) -> PageKey {
     match key.code {
         KeyCode::Char('s') => act(list, all, PodAction::Start),
         KeyCode::Char('x') => act(list, all, PodAction::Stop),
+        KeyCode::Char('n') => PageKey::Form(FormKind::Pod),
         KeyCode::Char('d') => {
             list.ask_remove(all);
             PageKey::Handled

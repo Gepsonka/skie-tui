@@ -9,6 +9,8 @@ use crate::containers::{ContainersView, KeyResult};
 use crate::detail::{Detail, DetailKey, Tab};
 use crate::engine::{Command, Connection, Msg, Resource, Snapshot};
 use crate::event::AppEvent;
+use crate::form::{Form, FormKey};
+use crate::forms::{self, FormKind};
 use crate::images::ImagesView;
 use crate::list::{ListState, PageKey};
 use crate::page::Page;
@@ -22,6 +24,13 @@ pub struct Notice {
     pub text: String,
     /// Whether it reports a failure.
     pub is_error: bool,
+}
+
+/// A form being filled in, and what it will create.
+#[derive(Debug)]
+struct ActiveForm {
+    kind: FormKind,
+    form: Form,
 }
 
 /// The whole state of the running application.
@@ -39,6 +48,8 @@ pub struct App {
     notice: Option<Notice>,
     /// The open container detail view, which covers the page while it exists.
     detail: Option<Detail>,
+    /// The open form, which covers everything else while it exists.
+    form: Option<ActiveForm>,
     /// Source of log stream numbers; each opened detail view gets a new one.
     next_session: u64,
     commands: Sender<Command>,
@@ -59,9 +70,15 @@ impl App {
             networks: ListState::default(),
             notice: None,
             detail: None,
+            form: None,
             next_session: 1,
             commands,
         }
+    }
+
+    /// The open form, if any.
+    pub fn form(&self) -> Option<&Form> {
+        self.form.as_ref().map(|active| &active.form)
     }
 
     /// The open container detail view, if any.
@@ -211,6 +228,29 @@ impl App {
         self.send(Command::Inspect { resource, id });
     }
 
+    fn open_form(&mut self, kind: FormKind) {
+        let form = forms::new_form(&kind);
+        self.form = Some(ActiveForm { kind, form });
+    }
+
+    /// Route a key to the open form; on submit, build its command or show what is wrong.
+    fn form_key(&mut self, key: KeyEvent) {
+        let Some(mut active) = self.form.take() else {
+            return;
+        };
+        match active.form.handle_key(key) {
+            FormKey::Cancel => {}
+            FormKey::Handled => self.form = Some(active),
+            FormKey::Submit => match forms::build(&active.kind, &active.form) {
+                Ok(command) => self.send(command),
+                Err(error) => {
+                    active.form.set_error(error);
+                    self.form = Some(active);
+                }
+            },
+        }
+    }
+
     fn close_detail(&mut self) {
         if self.detail.take().is_some() {
             self.send(Command::StopLogs);
@@ -228,6 +268,10 @@ impl App {
             self.should_quit = true;
             return;
         }
+        if self.form.is_some() {
+            self.form_key(key);
+            return;
+        }
         if let Some(detail) = self.detail.as_mut() {
             if detail.handle_key(key) == DetailKey::Close {
                 self.close_detail();
@@ -241,6 +285,10 @@ impl App {
                     self.send(command);
                     return;
                 }
+                KeyResult::Form(kind) => {
+                    self.open_form(kind);
+                    return;
+                }
                 KeyResult::Open { id, name, tab } => {
                     self.open_detail(Resource::Container, id, name, tab);
                     return;
@@ -252,6 +300,10 @@ impl App {
             PageKey::Handled => return,
             PageKey::Command(command) => {
                 self.send(command);
+                return;
+            }
+            PageKey::Form(kind) => {
+                self.open_form(kind);
                 return;
             }
             PageKey::Open { resource, id, name } => {
@@ -312,6 +364,7 @@ mod tests {
 
     use super::App;
     use crate::engine::{Command, Connection, ContainerAction, Msg, Resource, Snapshot};
+    use crate::form::Form;
     use crate::page::Page;
 
     fn app() -> (App, Receiver<Command>) {
@@ -765,6 +818,97 @@ mod tests {
         assert_eq!(app.pods().filter(), "x", "typed into the pods filter");
         assert_eq!(app.volumes().filter(), "", "volumes are untouched");
         assert_eq!(app.containers().filter(), "", "containers are untouched");
+    }
+
+    #[test]
+    fn n_opens_a_form_that_swallows_every_key_until_closed() {
+        let (mut app, inbox) = app_with(Snapshot::default());
+        app.handle_key(press(KeyCode::Char('2')));
+        app.handle_key(press(KeyCode::Char('n')));
+        assert_eq!(
+            app.form().map(Form::title),
+            Some("Create a pod"),
+            "pod form open"
+        );
+        for typed in "q4h".chars() {
+            app.handle_key(press(KeyCode::Char(typed)));
+        }
+        assert_eq!(app.page(), Page::Pods, "page keys are text in a form");
+        assert!(!app.should_quit(), "q is text in a form");
+        app.handle_key(press(KeyCode::Esc));
+        assert!(app.form().is_none(), "esc closes it");
+        assert!(!app.should_quit(), "and does not quit");
+        assert!(inbox.try_recv().is_err(), "nothing was sent");
+    }
+
+    #[test]
+    fn submitting_a_valid_form_sends_its_command_and_closes_it() {
+        let (mut app, inbox) = app_with(Snapshot::default());
+        app.handle_key(press(KeyCode::Char('4')));
+        app.handle_key(press(KeyCode::Char('n')));
+        for typed in "pgdata".chars() {
+            app.handle_key(press(KeyCode::Char(typed)));
+        }
+        app.handle_key(press(KeyCode::Enter));
+        assert!(app.form().is_none(), "closed after a successful submit");
+        let Ok(Command::CreateVolume(spec)) = inbox.try_recv() else {
+            panic!("expected a create-volume command");
+        };
+        assert_eq!(spec.name, "pgdata", "typed name");
+    }
+
+    #[test]
+    fn submitting_an_invalid_form_stays_open_with_the_reason() {
+        let (mut app, inbox) = app_with(Snapshot::default());
+        app.handle_key(press(KeyCode::Char('5')));
+        app.handle_key(press(KeyCode::Char('n')));
+        app.handle_key(press(KeyCode::Enter));
+        let form = app.form().expect("still open");
+        assert_eq!(
+            form.error(),
+            Some("Name is required"),
+            "the reason is shown"
+        );
+        assert!(inbox.try_recv().is_err(), "nothing was sent");
+        for typed in "app".chars() {
+            app.handle_key(press(KeyCode::Char(typed)));
+        }
+        app.handle_key(press(KeyCode::Enter));
+        assert!(app.form().is_none(), "fixed and resubmitted");
+        assert!(
+            matches!(inbox.try_recv(), Ok(Command::CreateNetwork(_))),
+            "network created"
+        );
+    }
+
+    #[test]
+    fn enter_on_an_image_opens_the_run_form_prefilled() {
+        let (mut app, _inbox) = app_with(Snapshot {
+            images: vec![skie_podman::models::Image {
+                id: "sha256:abc".to_owned(),
+                repo_tags: vec!["docker.io/library/alpine:3.20".to_owned()],
+                ..skie_podman::models::Image::default()
+            }],
+            ..Snapshot::default()
+        });
+        app.handle_key(press(KeyCode::Char('3')));
+        app.handle_key(press(KeyCode::Enter));
+        let form = app.form().expect("form open");
+        assert_eq!(form.title(), "Run a container", "run form");
+        assert_eq!(
+            form.text("image"),
+            "docker.io/library/alpine:3.20",
+            "image prefilled"
+        );
+    }
+
+    #[test]
+    fn ctrl_c_quits_from_inside_a_form() {
+        let (mut app, _inbox) = app_with(Snapshot::default());
+        app.handle_key(press(KeyCode::Char('n')));
+        assert!(app.form().is_some(), "form open on the containers page");
+        app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+        assert!(app.should_quit(), "ctrl-c always quits");
     }
 
     #[test]

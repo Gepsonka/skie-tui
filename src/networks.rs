@@ -4,6 +4,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use skie_podman::models::Network;
 
 use crate::engine::{Command, Resource};
+use crate::forms::FormKind;
 use crate::list::{ListState, PageKey, Row, dispatch};
 
 impl Row for Network {
@@ -64,6 +65,7 @@ pub fn handle_key(list: &mut ListState, key: KeyEvent, all: &[Network]) -> PageK
 
 fn own_key(list: &mut ListState, key: KeyEvent, all: &[Network]) -> PageKey {
     match key.code {
+        KeyCode::Char('n') => PageKey::Form(FormKind::Network),
         KeyCode::Char('d') => {
             list.ask_remove(all);
             PageKey::Handled

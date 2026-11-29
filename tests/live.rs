@@ -10,7 +10,10 @@ mod engine {
 
     use std::process::Command;
 
-    use skie_tui::engine::{Command as EngineCommand, Connection, Engine, Msg, Resource};
+    use skie_podman::{NetworkSpec, RunSpec, VolumeSpec};
+    use skie_tui::engine::{
+        Command as EngineCommand, Connection, ContainerAction, Engine, Msg, Resource, Snapshot,
+    };
 
     const WAIT: Duration = Duration::from_secs(60);
 
@@ -112,6 +115,22 @@ mod engine {
         }
     }
 
+    /// Collects reports until the engine has been quiet for a few seconds and returns the last
+    /// snapshot among them.
+    fn settled_snapshot(inbox: &mpsc::Receiver<Msg>) -> Box<Snapshot> {
+        let mut last = None;
+        while let Ok(msg) = inbox.recv_timeout(Duration::from_secs(3)) {
+            if let Msg::State {
+                snapshot: Some(snapshot),
+                ..
+            } = msg
+            {
+                last = Some(snapshot);
+            }
+        }
+        last.expect("a snapshot after the refresh")
+    }
+
     /// Creates a throwaway network and volume itself (never touching existing ones), has the
     /// engine remove them, and checks they are gone from the next snapshot.
     #[test]
@@ -160,17 +179,7 @@ mod engine {
         commands
             .send(EngineCommand::Refresh)
             .expect("the worker is alive");
-        let mut last = None;
-        while let Ok(msg) = inbox.recv_timeout(Duration::from_secs(3)) {
-            if let Msg::State {
-                snapshot: Some(snapshot),
-                ..
-            } = msg
-            {
-                last = Some(snapshot);
-            }
-        }
-        let snapshot = last.expect("a snapshot after the refresh");
+        let snapshot = settled_snapshot(&inbox);
         assert!(
             snapshot.networks.iter().all(|found| found.name != network),
             "the network is gone"
@@ -178,6 +187,132 @@ mod engine {
         assert!(
             snapshot.volumes.iter().all(|found| found.name != volume),
             "the volume is gone"
+        );
+    }
+
+    /// Creates a volume, a network and a container (from an image the engine already has, so
+    /// nothing is downloaded) through the engine, checks they show up, and removes them again.
+    /// Every name is throwaway; nothing existing is touched.
+    #[test]
+    #[ignore = "needs a running Podman engine with a local alpine image"]
+    fn creates_and_runs_throwaway_resources() {
+        let suffix = std::process::id();
+        let volume = format!("skie-tui-live-run-vol-{suffix}");
+        let network = format!("skie-tui-live-run-net-{suffix}");
+        let container = format!("skie-tui-live-run-ctr-{suffix}");
+
+        let (reports, inbox) = mpsc::channel();
+        let engine = Engine::spawn(None, reports, |msg| msg);
+        let commands = engine.commands();
+
+        let Msg::State { snapshot, .. } = inbox.recv_timeout(WAIT).expect("a first state") else {
+            panic!("expected a state first");
+        };
+        let snapshot = snapshot.expect("the engine is reachable");
+        let Some(image) = snapshot
+            .images
+            .iter()
+            .flat_map(|image| image.repo_tags.iter())
+            .find(|tag| tag.contains("alpine"))
+            .cloned()
+        else {
+            return;
+        };
+
+        commands
+            .send(EngineCommand::CreateVolume(VolumeSpec {
+                name: volume.clone(),
+                ..VolumeSpec::default()
+            }))
+            .expect("the worker is alive");
+        assert_eq!(
+            next_notice(&inbox),
+            Ok(format!("Created volume {volume}")),
+            "volume created"
+        );
+        commands
+            .send(EngineCommand::CreateNetwork(NetworkSpec {
+                name: network.clone(),
+                dns_enabled: true,
+                ..NetworkSpec::default()
+            }))
+            .expect("the worker is alive");
+        assert_eq!(
+            next_notice(&inbox),
+            Ok(format!("Created network {network}")),
+            "network created"
+        );
+
+        commands
+            .send(EngineCommand::RunContainer(Box::new(RunSpec {
+                image: image.clone(),
+                name: container.clone(),
+                command: vec!["sleep".to_owned(), "60".to_owned()],
+                ..RunSpec::default()
+            })))
+            .expect("the worker is alive");
+        assert_eq!(
+            next_notice(&inbox),
+            Ok(format!("Starting {image}…")),
+            "the run is announced"
+        );
+        assert_eq!(
+            next_notice(&inbox),
+            Ok(format!("Started {container} from {image}")),
+            "the container started"
+        );
+
+        commands
+            .send(EngineCommand::Refresh)
+            .expect("the worker is alive");
+        let snapshot = settled_snapshot(&inbox);
+        let found = snapshot
+            .containers
+            .iter()
+            .find(|candidate| candidate.name() == container)
+            .expect("the new container is listed");
+        assert!(found.is_running(), "it is running");
+        assert!(
+            snapshot.volumes.iter().any(|found| found.name == volume),
+            "volume listed"
+        );
+        assert!(
+            snapshot.networks.iter().any(|found| found.name == network),
+            "network listed"
+        );
+
+        // Clean up, in the order that works: the container first.
+        commands
+            .send(EngineCommand::Container {
+                action: ContainerAction::Remove,
+                id: found.id.clone(),
+                name: container.clone(),
+            })
+            .expect("the worker is alive");
+        assert_eq!(
+            next_notice(&inbox),
+            Ok(format!("Removed {container}")),
+            "container removed"
+        );
+        commands
+            .send(EngineCommand::RemoveVolume {
+                name: volume.clone(),
+            })
+            .expect("the worker is alive");
+        assert_eq!(
+            next_notice(&inbox),
+            Ok(format!("Removed volume {volume}")),
+            "volume removed"
+        );
+        commands
+            .send(EngineCommand::RemoveNetwork {
+                name: network.clone(),
+            })
+            .expect("the worker is alive");
+        assert_eq!(
+            next_notice(&inbox),
+            Ok(format!("Removed network {network}")),
+            "network removed"
         );
     }
 

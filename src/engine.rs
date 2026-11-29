@@ -20,7 +20,7 @@ use std::time::Duration;
 use skie_podman::events::{self, Update};
 use skie_podman::models::{Container, Image, Info, Network, Pod, Volume};
 use skie_podman::{CancelHandle, Client, LogOptions, LogStream, machine};
-use skie_podman::{PrunedNetwork, PrunedVolume};
+use skie_podman::{NetworkSpec, PodSpec, PrunedNetwork, PrunedVolume, RunSpec, VolumeSpec};
 
 /// How often to refresh when no event arrived (events normally trigger refreshes sooner).
 const FALLBACK_POLL: Duration = Duration::from_secs(30);
@@ -175,7 +175,7 @@ impl PodAction {
 }
 
 /// A request from the UI to the worker.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Command {
     /// Re-fetch the snapshot now.
     Refresh,
@@ -197,6 +197,15 @@ pub enum Command {
         /// The pod's display name.
         name: String,
     },
+    /// Create a volume, then refresh.
+    CreateVolume(VolumeSpec),
+    /// Create a network, then refresh.
+    CreateNetwork(NetworkSpec),
+    /// Create a pod, then refresh.
+    CreatePod(PodSpec),
+    /// Create and start a container, pulling its image first if it is not local. It can take
+    /// minutes, so it runs on its own thread and reports with a [`Msg::Done`].
+    RunContainer(Box<RunSpec>),
     /// Remove every volume no container uses, then refresh. The data in them is lost.
     PruneVolumes,
     /// Remove every network no container uses, then refresh.
@@ -397,6 +406,28 @@ impl Worker {
                 Command::Pod { action, id, name } => {
                     self.act_on_pod(action, &id, &name) && self.refresh()
                 }
+                Command::CreateVolume(spec) => {
+                    self.notify("create volume", |client| {
+                        client
+                            .create_volume(&spec)
+                            .map(|volume| format!("Created volume {}", volume.name))
+                    }) && self.refresh()
+                }
+                Command::CreateNetwork(spec) => {
+                    self.notify("create network", |client| {
+                        client
+                            .create_network(&spec)
+                            .map(|network| format!("Created network {}", network.name))
+                    }) && self.refresh()
+                }
+                Command::CreatePod(spec) => {
+                    self.notify("create pod", |client| {
+                        client
+                            .create_pod(&spec)
+                            .map(|id| format!("Created pod {}", display_name(&spec.name, &id)))
+                    }) && self.refresh()
+                }
+                Command::RunContainer(spec) => self.run_container(*spec),
                 Command::PruneVolumes => {
                     self.notify("prune volumes", |client| {
                         client
@@ -572,6 +603,39 @@ impl Worker {
         )
     }
 
+    /// Create and start a container on its own thread, pulling the image first when the engine
+    /// does not have it. `false` means the UI is gone.
+    fn run_container(&self, spec: RunSpec) -> bool {
+        let Some(client) = self.current_client() else {
+            return (self.send)(Msg::Done(Err("Podman is not connected".to_owned())));
+        };
+        if !(self.send)(Msg::Done(Ok(format!("Starting {}…", spec.image)))) {
+            return false;
+        }
+        let send = Arc::clone(&self.send);
+        thread::spawn(move || {
+            let mut outcome = client.run_container(&spec, true);
+            if let Err(error) = &outcome
+                && is_missing_image(&error.to_string())
+            {
+                send(Msg::Done(Ok(format!("Pulling {}…", spec.image))));
+                outcome = client
+                    .pull_image(&spec.image)
+                    .and_then(|()| client.run_container(&spec, true));
+            }
+            let notice = match outcome {
+                Ok(id) => Ok(format!(
+                    "Started {} from {}",
+                    display_name(&spec.name, &id),
+                    spec.image
+                )),
+                Err(error) => Err(format!("Could not run {}: {error}", spec.image)),
+            };
+            send(Msg::Done(notice));
+        });
+        true
+    }
+
     /// Start pulling `reference` on its own thread, so the worker keeps serving other commands.
     /// `false` means the UI is gone.
     fn pull_image(&self, reference: &str) -> bool {
@@ -650,6 +714,22 @@ fn discover(
         Ok(snapshot) => (Connection::Running, Some(snapshot), Some(client)),
         Err(error) => (Connection::Unreachable(error.to_string()), None, None),
     }
+}
+
+/// What to call something the user may have left unnamed: its name, else the short id.
+fn display_name<'a>(name: &'a str, id: &'a str) -> &'a str {
+    if name.is_empty() {
+        id.get(..12).unwrap_or(id)
+    } else {
+        name
+    }
+}
+
+/// Whether an error from creating a container means its image is not local (so pulling it and
+/// trying again can help).
+fn is_missing_image(error: &str) -> bool {
+    let lower = error.to_lowercase();
+    lower.contains("image not known") || lower.contains("no such image")
 }
 
 /// The notice for a finished volume prune.
@@ -781,7 +861,7 @@ mod tests {
 
     use super::{
         Command, Connection, ContainerAction, Utf8Decoder, describe_network_prune,
-        describe_volume_prune, without_refreshes,
+        describe_volume_prune, display_name, is_missing_image, without_refreshes,
     };
 
     fn volume(name: &str, size: u64, error: Option<&str>) -> PrunedVolume {
@@ -789,6 +869,30 @@ mod tests {
             name: name.to_owned(),
             size,
             error: error.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn unnamed_things_are_called_by_their_short_id() {
+        assert_eq!(display_name("web", "0123456789abcdef"), "web", "name wins");
+        assert_eq!(
+            display_name("", "0123456789abcdef"),
+            "0123456789ab",
+            "short id"
+        );
+        assert_eq!(display_name("", "abc"), "abc", "short ids are kept whole");
+    }
+
+    #[test]
+    fn only_missing_image_errors_trigger_a_pull() {
+        for error in [
+            "creating container: image not known",
+            "Error: No such image: alpine",
+        ] {
+            assert!(is_missing_image(error), "{error}");
+        }
+        for error in ["name already in use", "port is already allocated", ""] {
+            assert!(!is_missing_image(error), "{error}");
         }
     }
 

@@ -8,6 +8,7 @@ use skie_podman::models::{Container, ContainerState, PortMapping};
 
 use crate::detail::Tab;
 use crate::engine::{Command, ContainerAction};
+use crate::forms::FormKind;
 use crate::list::{ListKey, ListState, Mode, Row};
 
 impl Row for Container {
@@ -27,7 +28,7 @@ impl Row for Container {
 }
 
 /// How the page dealt with a key press.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum KeyResult {
     /// Not for this page; the caller may treat it as a global key.
     Ignored,
@@ -35,6 +36,8 @@ pub enum KeyResult {
     Handled,
     /// Consumed, and the engine should do something.
     Command(Command),
+    /// Consumed; open a form.
+    Form(FormKind),
     /// Consumed; show a container's detail view on `tab`.
     Open {
         /// The container's full id.
@@ -99,6 +102,11 @@ impl ContainersView {
         match key.code {
             KeyCode::Enter | KeyCode::Char('o') => return self.open(all, Tab::Logs),
             KeyCode::Char('i') => return self.open(all, Tab::Inspect),
+            KeyCode::Char('n') => {
+                return KeyResult::Form(FormKind::Run {
+                    image: String::new(),
+                });
+            }
             KeyCode::Char('s') => return self.act(all, ContainerAction::Start),
             KeyCode::Char('x') => return self.act(all, ContainerAction::Stop),
             KeyCode::Char('r') => return self.act(all, ContainerAction::Restart),
@@ -182,6 +190,7 @@ mod tests {
     use super::{ContainersView, KeyResult, format_ports};
     use crate::detail::Tab;
     use crate::engine::{Command, ContainerAction};
+    use crate::forms::FormKind;
     use crate::list::Mode;
 
     fn container(id: &str, name: &str, state: &str) -> Container {
@@ -438,6 +447,18 @@ mod tests {
             view.handle_key(key(KeyCode::Enter), &[]),
             KeyResult::Handled,
             "nothing to open in an empty list"
+        );
+    }
+
+    #[test]
+    fn n_opens_the_run_form() {
+        let mut view = ContainersView::default();
+        assert_eq!(
+            view.handle_key(key(KeyCode::Char('n')), &[]),
+            KeyResult::Form(FormKind::Run {
+                image: String::new()
+            }),
+            "available even with no containers"
         );
     }
 

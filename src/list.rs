@@ -7,6 +7,7 @@
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::engine::{Command, Resource};
+use crate::forms::FormKind;
 
 /// What a list page needs to know about one of its rows.
 pub trait Row {
@@ -62,7 +63,7 @@ pub enum ListKey {
 }
 
 /// How a list page dealt with a key press.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum PageKey {
     /// Not for this page; the caller may treat it as a global key.
     Ignored,
@@ -70,6 +71,8 @@ pub enum PageKey {
     Handled,
     /// Consumed, and the engine should do something.
     Command(Command),
+    /// Consumed; open a form.
+    Form(FormKind),
     /// Consumed; show the detail view of a resource.
     Open {
         /// What kind of resource it is.

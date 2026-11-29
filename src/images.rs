@@ -6,6 +6,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use skie_podman::models::Image;
 
 use crate::engine::Command;
+use crate::forms::FormKind;
 use crate::list::{ListKey, ListState, Mode, PageKey as KeyResult, Row};
 
 impl Row for Image {
@@ -78,6 +79,17 @@ impl ImagesView {
         match key.code {
             KeyCode::Char('p') => self.list.start_prompt(),
             KeyCode::Char('d') => self.list.ask_remove(all),
+            KeyCode::Char('r') | KeyCode::Enter => {
+                return self.selected(all).map_or(KeyResult::Handled, |image| {
+                    // A dangling image has no name to run by, only its id.
+                    let reference = if image.repo_tags.is_empty() && image.names.is_empty() {
+                        image.id.clone()
+                    } else {
+                        Row::label(image)
+                    };
+                    KeyResult::Form(FormKind::Run { image: reference })
+                });
+            }
             _ => return KeyResult::Ignored,
         }
         KeyResult::Handled
@@ -91,6 +103,7 @@ mod tests {
 
     use super::{ImagesView, KeyResult};
     use crate::engine::Command;
+    use crate::forms::FormKind;
     use crate::list::Mode;
 
     fn image(id: &str, tags: &[&str]) -> Image {
@@ -199,7 +212,7 @@ mod tests {
     fn container_keys_are_not_claimed() {
         let all = sample();
         let mut view = ImagesView::default();
-        for code in ['s', 'x', 'r', 'i', 'o'] {
+        for code in ['s', 'x', 'i', 'o'] {
             assert_eq!(
                 view.handle_key(key(KeyCode::Char(code)), &all),
                 KeyResult::Ignored,
@@ -208,8 +221,36 @@ mod tests {
         }
         assert_eq!(
             view.handle_key(key(KeyCode::Enter), &[]),
-            KeyResult::Ignored,
+            KeyResult::Handled,
+            "enter with nothing selected"
+        );
+    }
+
+    #[test]
+    fn r_and_enter_open_the_run_form_for_the_selected_image() {
+        let all = sample();
+        let mut view = ImagesView::default();
+        view.handle_key(key(KeyCode::Char('j')), &all);
+        let run = |image: &str| {
+            KeyResult::Form(FormKind::Run {
+                image: image.to_owned(),
+            })
+        };
+        assert_eq!(
+            view.handle_key(key(KeyCode::Char('r')), &all),
+            run("docker.io/library/alpine:3.20"),
+            "r"
+        );
+        assert_eq!(
+            view.handle_key(key(KeyCode::Enter), &all),
+            run("docker.io/library/alpine:3.20"),
             "enter"
+        );
+        view.handle_key(key(KeyCode::Char('g')), &all);
+        assert_eq!(
+            view.handle_key(key(KeyCode::Enter), &all),
+            run("sha256:ccc111222333"),
+            "an untagged image is run by id"
         );
     }
 

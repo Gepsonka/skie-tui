@@ -4,6 +4,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use skie_podman::models::Volume;
 
 use crate::engine::{Command, Resource};
+use crate::forms::FormKind;
 use crate::list::{ListState, PageKey, Row, dispatch};
 
 impl Row for Volume {
@@ -40,6 +41,7 @@ pub fn handle_key(list: &mut ListState, key: KeyEvent, all: &[Volume]) -> PageKe
 
 fn own_key(list: &mut ListState, key: KeyEvent, all: &[Volume]) -> PageKey {
     match key.code {
+        KeyCode::Char('n') => PageKey::Form(FormKind::Volume),
         KeyCode::Char('d') => {
             list.ask_remove(all);
             PageKey::Handled
