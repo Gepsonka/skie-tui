@@ -1,13 +1,15 @@
 //! The Containers page: a filterable table with a remove prompt.
 
 use ratatui::Frame;
-use ratatui::layout::{Alignment, Constraint, Flex, Layout, Rect};
+use ratatui::layout::{Alignment, Constraint, Rect};
 use ratatui::style::{Color, Modifier, Style};
-use ratatui::widgets::{Block, Cell, Clear, Paragraph, Row, Table, TableState};
+use ratatui::widgets::{Block, Cell, Paragraph, Row, Table, TableState};
 use skie_podman::models::{Container, ContainerState};
 
+use super::popup;
 use crate::app::App;
-use crate::containers::{Mode, format_ports};
+use crate::containers::format_ports;
+use crate::list::Mode;
 
 pub(super) fn render(app: &App, frame: &mut Frame<'_>, area: Rect) {
     let view = app.containers();
@@ -69,7 +71,7 @@ pub(super) fn render(app: &App, frame: &mut Frame<'_>, area: Rect) {
     frame.render_stateful_widget(table, area, &mut state);
 
     if let Mode::ConfirmRemove { name, .. } = view.mode() {
-        render_confirm(frame, area, name);
+        popup(frame, area, format!("Remove {name}? (y/N)"), Color::Red);
     }
 }
 
@@ -80,21 +82,4 @@ fn state_style(container: &Container) -> Style {
         ContainerState::Created | ContainerState::Exited => Style::new().fg(Color::DarkGray),
         ContainerState::Other => Style::new(),
     }
-}
-
-/// A small centered box over the table asking for confirmation.
-fn render_confirm(frame: &mut Frame<'_>, area: Rect, name: &str) {
-    let [row] = Layout::vertical([Constraint::Length(3)])
-        .flex(Flex::Center)
-        .areas(area);
-    let [popup] = Layout::horizontal([Constraint::Length(44)])
-        .flex(Flex::Center)
-        .areas(row);
-    frame.render_widget(Clear, popup);
-    frame.render_widget(
-        Paragraph::new(format!("Remove {name}? (y/N)"))
-            .alignment(Alignment::Center)
-            .block(Block::bordered().border_style(Style::new().fg(Color::Red))),
-        popup,
-    );
 }

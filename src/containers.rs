@@ -1,4 +1,4 @@
-//! State of the Containers page: which row is selected, the filter, and the remove prompt.
+//! The Containers page: the shared list behaviour plus container actions and the detail view.
 //!
 //! Everything here is pure: it maps key presses and a container list to [`Command`]s, so it is
 //! tested without a terminal or an engine.
@@ -8,22 +8,22 @@ use skie_podman::models::{Container, ContainerState, PortMapping};
 
 use crate::detail::Tab;
 use crate::engine::{Command, ContainerAction};
+use crate::list::{ListKey, ListState, Mode, Row};
 
-/// What the page is currently asking of the keyboard.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub enum Mode {
-    /// Moving around and triggering actions.
-    #[default]
-    Browsing,
-    /// Typing a filter.
-    Filtering,
-    /// Waiting for `y` before removing a container.
-    ConfirmRemove {
-        /// The container's full id.
-        id: String,
-        /// The container's display name.
-        name: String,
-    },
+impl Row for Container {
+    fn id(&self) -> &str {
+        &self.id
+    }
+
+    fn label(&self) -> String {
+        self.name().to_owned()
+    }
+
+    fn matches(&self, needle: &str) -> bool {
+        [self.name(), &self.image, &self.state, self.short_id()]
+            .iter()
+            .any(|field| field.to_lowercase().contains(needle))
+    }
 }
 
 /// How the page dealt with a key press.
@@ -49,122 +49,46 @@ pub enum KeyResult {
 /// Selection, filter and prompt state for the container list.
 #[derive(Debug, Default)]
 pub struct ContainersView {
-    /// The selected container; survives refreshes that reorder or add rows.
-    selected_id: Option<String>,
-    /// Row to land on when `selected_id` is gone (it was removed, or filtered out).
-    fallback: usize,
-    filter: String,
-    mode: Mode,
+    list: ListState,
 }
 
 impl ContainersView {
     /// The current prompt state.
     pub const fn mode(&self) -> &Mode {
-        &self.mode
+        self.list.mode()
     }
 
     /// The filter text, empty when none is set.
     pub fn filter(&self) -> &str {
-        &self.filter
+        self.list.filter()
     }
 
     /// The containers matching the filter, sorted by name.
     pub fn visible<'a>(&self, all: &'a [Container]) -> Vec<&'a Container> {
-        let needle = self.filter.to_lowercase();
-        let mut rows: Vec<&Container> = all
-            .iter()
-            .filter(|container| {
-                needle.is_empty()
-                    || [
-                        container.name(),
-                        &container.image,
-                        &container.state,
-                        container.short_id(),
-                    ]
-                    .iter()
-                    .any(|field| field.to_lowercase().contains(&needle))
-            })
-            .collect();
-        rows.sort_by_cached_key(|container| container.name().to_lowercase());
-        rows
+        self.list.visible(all)
     }
 
     /// The row to highlight in `rows`, if there are any.
     pub fn selected_index(&self, rows: &[&Container]) -> Option<usize> {
-        let last = rows.len().checked_sub(1)?;
-        let by_id = self
-            .selected_id
-            .as_ref()
-            .and_then(|id| rows.iter().position(|container| &container.id == id));
-        Some(by_id.unwrap_or_else(|| self.fallback.min(last)))
+        self.list.selected_index(rows)
     }
 
     /// The container under the cursor.
     pub fn selected<'a>(&self, all: &'a [Container]) -> Option<&'a Container> {
-        let rows = self.visible(all);
-        let index = self.selected_index(&rows)?;
-        rows.get(index).copied()
-    }
-
-    fn select(&mut self, rows: &[&Container], index: usize) {
-        let Some(last) = rows.len().checked_sub(1) else {
-            return;
-        };
-        let index = index.min(last);
-        self.fallback = index;
-        self.selected_id = rows.get(index).map(|container| container.id.clone());
-    }
-
-    fn move_by(&mut self, all: &[Container], down: bool) {
-        let rows = self.visible(all);
-        let current = self.selected_index(&rows).unwrap_or(0);
-        let next = if down {
-            current.saturating_add(1)
-        } else {
-            current.saturating_sub(1)
-        };
-        self.select(&rows, next);
+        self.list.selected(all)
     }
 
     /// Handle one key press against the current container list.
     pub fn handle_key(&mut self, key: KeyEvent, all: &[Container]) -> KeyResult {
-        match &self.mode {
-            Mode::Filtering => self.filtering_key(key),
-            Mode::ConfirmRemove { .. } => self.confirm_key(key),
-            Mode::Browsing => self.browsing_key(key, all),
-        }
-    }
-
-    fn filtering_key(&mut self, key: KeyEvent) -> KeyResult {
-        match key.code {
-            KeyCode::Enter => self.mode = Mode::Browsing,
-            KeyCode::Esc => {
-                self.filter.clear();
-                self.mode = Mode::Browsing;
-            }
-            KeyCode::Backspace => {
-                self.filter.pop();
-            }
-            KeyCode::Char(typed) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
-                self.filter.push(typed);
-            }
-            _ => {}
-        }
-        KeyResult::Handled
-    }
-
-    fn confirm_key(&mut self, key: KeyEvent) -> KeyResult {
-        let Mode::ConfirmRemove { id, name } = std::mem::take(&mut self.mode) else {
-            return KeyResult::Handled;
-        };
-        if matches!(key.code, KeyCode::Char('y' | 'Y')) {
-            KeyResult::Command(Command::Container {
+        match self.list.handle_key(key, all) {
+            ListKey::Handled | ListKey::Submitted(_) => KeyResult::Handled,
+            ListKey::Refresh => KeyResult::Command(Command::Refresh),
+            ListKey::Remove { id, name } => KeyResult::Command(Command::Container {
                 action: ContainerAction::Remove,
                 id,
                 name,
-            })
-        } else {
-            KeyResult::Handled
+            }),
+            ListKey::Unhandled => self.browsing_key(key, all),
         }
     }
 
@@ -173,32 +97,12 @@ impl ContainersView {
             return KeyResult::Ignored;
         }
         match key.code {
-            KeyCode::Down | KeyCode::Char('j') => self.move_by(all, true),
-            KeyCode::Up | KeyCode::Char('k') => self.move_by(all, false),
-            KeyCode::Home | KeyCode::Char('g') => {
-                let rows = self.visible(all);
-                self.select(&rows, 0);
-            }
-            KeyCode::End | KeyCode::Char('G') => {
-                let rows = self.visible(all);
-                self.select(&rows, rows.len().saturating_sub(1));
-            }
-            KeyCode::Char('/') => self.mode = Mode::Filtering,
             KeyCode::Enter | KeyCode::Char('o') => return self.open(all, Tab::Logs),
             KeyCode::Char('i') => return self.open(all, Tab::Inspect),
-            KeyCode::Char('R') | KeyCode::F(5) => return KeyResult::Command(Command::Refresh),
-            KeyCode::Esc if !self.filter.is_empty() => self.filter.clear(),
             KeyCode::Char('s') => return self.act(all, ContainerAction::Start),
             KeyCode::Char('x') => return self.act(all, ContainerAction::Stop),
             KeyCode::Char('r') => return self.act(all, ContainerAction::Restart),
-            KeyCode::Char('d') => {
-                if let Some(container) = self.selected(all) {
-                    self.mode = Mode::ConfirmRemove {
-                        id: container.id.clone(),
-                        name: container.name().to_owned(),
-                    };
-                }
-            }
+            KeyCode::Char('d') => self.list.ask_remove(all),
             _ => return KeyResult::Ignored,
         }
         KeyResult::Handled
@@ -275,9 +179,10 @@ mod tests {
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use skie_podman::models::{Container, PortMapping};
 
-    use super::{ContainersView, KeyResult, Mode, format_ports};
+    use super::{ContainersView, KeyResult, format_ports};
     use crate::detail::Tab;
     use crate::engine::{Command, ContainerAction};
+    use crate::list::Mode;
 
     fn container(id: &str, name: &str, state: &str) -> Container {
         Container {

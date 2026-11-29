@@ -115,6 +115,10 @@ mod engine {
                 .all(|container| !container.is_infra),
             "infra containers are hidden"
         );
+        assert!(
+            snapshot.images.iter().all(|image| !image.id.is_empty()),
+            "every listed image has an id"
+        );
 
         engine
             .commands()

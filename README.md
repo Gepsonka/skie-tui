@@ -27,17 +27,19 @@ native Linux sockets).
 | `1`-`6`                          | Jump to a page                          |
 | `j`/`k`, arrows, `g`/`G`         | Move in a list                          |
 | `s` / `x` / `r`                  | Start / stop / restart the container    |
-| `d`, then `y`                    | Remove the container (asks first)       |
+| `d`, then `y`                    | Remove the container or image (asks first) |
 | `Enter`/`o`, `i`                 | Open the container's logs / inspect     |
 | `/`                              | Filter (`Enter` keeps it, `Esc` clears) |
 | `R`, `F5`                        | Refresh now                             |
+| `p` (Images)                     | Pull an image (type a reference, `Enter`) |
 | `q`, `Esc`, `Ctrl-C`             | Quit                                    |
 
 In a container's detail view: `Tab` (or `l`/`i`) switches between logs and inspect, `j`/`k`,
 `PgUp`/`PgDn`, `g`/`G` scroll, `f` toggles following the log, `q`/`Esc` goes back. Logs stream live
 (last 1000 lines first, 5000 kept) and have terminal escape codes stripped.
 
-Only the Containers page is implemented so far; the others are placeholders. The list updates
+Containers and Images are implemented so far; the other pages are placeholders. Removing an
+image is not forced, so an image that containers still use is refused with a message. The list updates
 live from Podman's event stream, with a 30 s fallback refresh.
 
 ## Layout
@@ -46,7 +48,9 @@ live from Podman's event stream, with a 30 s fallback refresh.
 | ------------ | -------------------------------------------------------------------------- |
 | `engine`     | Background threads that talk to Podman; the UI only sees messages.         |
 | `app`        | State and event handling; the only place state changes.                    |
-| `containers` | Containers page selection, filter and prompts (pure, no terminal needed).  |
+| `list`       | Selection, filter and prompts shared by every list page (pure).            |
+| `containers`, `images` | Each page's rows and actions (pure, no terminal needed).         |
+| `fmt`        | Sizes and ages for display.                                                |
 | `ui`         | Pure rendering from state to widgets, tested on `TestBackend`.             |
 | `event`      | Merges terminal input and engine reports into one stream.                  |
 | `page`       | The top-level pages shown in the tab bar.                                  |

@@ -2,12 +2,13 @@
 
 mod containers;
 mod detail;
+mod images;
 
 use ratatui::Frame;
-use ratatui::layout::{Alignment, Constraint, Layout, Rect};
+use ratatui::layout::{Alignment, Constraint, Flex, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Paragraph, Tabs, Wrap};
+use ratatui::widgets::{Block, Borders, Clear, Paragraph, Tabs, Wrap};
 
 use crate::app::App;
 use crate::engine::Connection;
@@ -58,6 +59,7 @@ fn render_body(app: &App, frame: &mut Frame<'_>, area: Rect) {
     }
     match app.page() {
         Page::Containers => containers::render(app, frame, area),
+        Page::Images => images::render(app, frame, area),
         other => {
             let message = Paragraph::new(format!("{} is not implemented yet.", other.title()))
                 .alignment(Alignment::Center)
@@ -93,20 +95,43 @@ fn status_line(app: &App) -> Paragraph<'static> {
 }
 
 fn help(app: &App) -> &'static str {
-    use crate::containers::Mode;
+    use crate::list::Mode;
     if app.detail().is_some() {
         return detail::HELP;
     }
-    if app.page() != Page::Containers {
-        return " Tab/Shift-Tab or h/l: switch page   1-6: jump   q/Esc: quit ";
-    }
-    match app.containers().mode() {
+    let mode = match app.page() {
+        Page::Containers => app.containers().mode(),
+        Page::Images => app.images().mode(),
+        _ => return " Tab/Shift-Tab or h/l: switch page   1-6: jump   q/Esc: quit ",
+    };
+    match mode {
         Mode::Filtering => " type to filter   Enter: keep   Esc: clear ",
+        Mode::Prompting(_) => " type an image to pull   Enter: pull   Esc: cancel ",
         Mode::ConfirmRemove { .. } => " y: remove   any other key: cancel ",
+        Mode::Browsing if app.page() == Page::Images => {
+            " j/k move  p pull  d remove  / filter  R refresh  Tab page  q quit "
+        }
         Mode::Browsing => {
             " j/k move  Enter logs  i inspect  s/x/r start/stop/restart  d remove  / filter  q quit "
         }
     }
+}
+
+/// A small box centered over `area`, drawn in `color`; used for confirmations and prompts.
+fn popup(frame: &mut Frame<'_>, area: Rect, text: String, color: Color) {
+    let [row] = Layout::vertical([Constraint::Length(3)])
+        .flex(Flex::Center)
+        .areas(area);
+    let [popup] = Layout::horizontal([Constraint::Length(60)])
+        .flex(Flex::Center)
+        .areas(row);
+    frame.render_widget(Clear, popup);
+    frame.render_widget(
+        Paragraph::new(text)
+            .alignment(Alignment::Center)
+            .block(Block::bordered().border_style(Style::new().fg(color))),
+        popup,
+    );
 }
 
 #[cfg(test)]
@@ -116,7 +141,7 @@ mod tests {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-    use skie_podman::models::{Container, PortMapping};
+    use skie_podman::models::{Container, Image, PortMapping};
 
     use super::render;
     use crate::app::App;
@@ -145,13 +170,17 @@ mod tests {
     }
 
     fn connected(containers: Vec<Container>) -> App {
+        with_snapshot(Snapshot {
+            containers,
+            ..Snapshot::default()
+        })
+    }
+
+    fn with_snapshot(snapshot: Snapshot) -> App {
         let mut app = app();
         app.handle_msg(Msg::State {
             connection: Connection::Running,
-            snapshot: Some(Box::new(Snapshot {
-                containers,
-                ..Snapshot::default()
-            })),
+            snapshot: Some(Box::new(snapshot)),
         });
         app
     }
@@ -316,6 +345,71 @@ mod tests {
         for (width, height) in [(0, 0), (1, 1), (5, 3), (20, 5)] {
             let _ = screen(&app, width, height);
         }
+    }
+
+    fn image(id: &str, tag: &str) -> Image {
+        Image {
+            id: format!("sha256:{id}"),
+            repo_tags: vec![tag.to_owned()],
+            size: 1_500_000,
+            created: 1,
+            containers: 2,
+            ..Image::default()
+        }
+    }
+
+    fn on_images(images: Vec<Image>) -> App {
+        let mut app = with_snapshot(Snapshot {
+            images,
+            ..Snapshot::default()
+        });
+        app.handle_key(KeyEvent::new(KeyCode::Char('3'), KeyModifiers::NONE));
+        app
+    }
+
+    #[test]
+    fn images_are_listed_with_tag_size_age_and_usage() {
+        let app = on_images(vec![
+            image("aaa111222333444", "docker.io/library/alpine:3.20"),
+            image("bbb111222333444", "docker.io/library/nginx:latest"),
+        ]);
+        let text = screen(&app, 120, 12);
+        for expected in [
+            "Images (2/2)",
+            "docker.io/library/alpine",
+            "3.20",
+            "latest",
+            "aaa111222333",
+            "1.5 MB",
+            "years ago",
+        ] {
+            assert!(text.contains(expected), "{expected} missing from {text}");
+        }
+    }
+
+    #[test]
+    fn an_empty_image_list_suggests_pulling() {
+        let text = screen(&on_images(Vec::new()), 100, 10);
+        assert!(text.contains("No images yet"), "{text}");
+        assert!(text.contains("Press p to pull"), "{text}");
+    }
+
+    #[test]
+    fn the_pull_prompt_shows_what_is_typed() {
+        let mut app = on_images(vec![image("aaa111222333444", "alpine:3.20")]);
+        for typed in "predis".chars() {
+            app.handle_key(KeyEvent::new(KeyCode::Char(typed), KeyModifiers::NONE));
+        }
+        let text = screen(&app, 120, 12);
+        assert!(text.contains("Pull image: redis"), "{text}");
+    }
+
+    #[test]
+    fn the_image_remove_prompt_names_the_image() {
+        let mut app = on_images(vec![image("aaa111222333444", "alpine:3.20")]);
+        app.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE));
+        let text = screen(&app, 120, 12);
+        assert!(text.contains("Remove alpine:3.20? (y/N)"), "{text}");
     }
 
     #[test]

@@ -18,7 +18,7 @@ use std::thread;
 use std::time::Duration;
 
 use skie_podman::events::{self, Update};
-use skie_podman::models::{Container, Info};
+use skie_podman::models::{Container, Image, Info};
 use skie_podman::{CancelHandle, Client, LogOptions, LogStream, machine};
 
 /// How often to refresh when no event arrived (events normally trigger refreshes sooner).
@@ -72,6 +72,8 @@ pub struct Snapshot {
     pub info: Info,
     /// Containers, without pods' infrastructure containers.
     pub containers: Vec<Container>,
+    /// Local images.
+    pub images: Vec<Image>,
 }
 
 /// What can be done to a container.
@@ -122,6 +124,19 @@ pub enum Command {
         id: String,
         /// The container's display name.
         name: String,
+    },
+    /// Remove an image, then refresh. `name` is only for the notice.
+    RemoveImage {
+        /// The image's full id.
+        id: String,
+        /// The image's display name.
+        name: String,
+    },
+    /// Pull an image. It can take minutes, so it runs on its own thread and reports with a
+    /// [`Msg::Done`] when finished.
+    PullImage {
+        /// What to pull, as typed (`alpine`, `docker.io/library/redis:7`).
+        reference: String,
     },
     /// Fetch a container's `inspect` JSON; answered with [`Msg::Inspect`].
     Inspect {
@@ -289,6 +304,10 @@ impl Worker {
                 Command::Container { action, id, name } => {
                     self.act(action, &id, &name) && self.refresh()
                 }
+                Command::RemoveImage { id, name } => {
+                    self.remove_image(&id, &name) && self.refresh()
+                }
+                Command::PullImage { reference } => self.pull_image(&reference),
                 Command::Inspect { id } => self.inspect(&id),
                 Command::FollowLogs { session, id } => self.follow_logs(session, &id),
                 Command::StopLogs => {
@@ -381,6 +400,45 @@ impl Worker {
             Err(error) => Err(format!("Could not {} {name}: {error}", action.verb())),
         };
         (self.send)(Msg::Done(report))
+    }
+
+    /// Remove an image and report the outcome. `false` means the UI is gone.
+    fn remove_image(&self, id: &str, name: &str) -> bool {
+        let result = self.current_client().map_or_else(
+            || Err("Podman is not connected".to_owned()),
+            |client| {
+                // Not forced: an image that containers use must not vanish from under them.
+                client
+                    .remove_image(id, false)
+                    .map_err(|error| error.to_string())
+            },
+        );
+        let report = match result {
+            Ok(()) => Ok(format!("Removed {name}")),
+            Err(error) => Err(format!("Could not remove {name}: {error}")),
+        };
+        (self.send)(Msg::Done(report))
+    }
+
+    /// Start pulling `reference` on its own thread, so the worker keeps serving other commands.
+    /// `false` means the UI is gone.
+    fn pull_image(&self, reference: &str) -> bool {
+        let Some(client) = self.current_client() else {
+            return (self.send)(Msg::Done(Err("Podman is not connected".to_owned())));
+        };
+        if !(self.send)(Msg::Done(Ok(format!("Pulling {reference}…")))) {
+            return false;
+        }
+        let send = Arc::clone(&self.send);
+        let reference = reference.to_owned();
+        thread::spawn(move || {
+            let report = match client.pull_image(&reference) {
+                Ok(()) => Ok(format!("Pulled {reference}")),
+                Err(error) => Err(format!("Could not pull {reference}: {error}")),
+            };
+            send(Msg::Done(report));
+        });
+        true
     }
 
     /// Re-discover if needed, fetch a snapshot, and report. `false` means the UI is gone.
@@ -515,6 +573,7 @@ fn fetch(client: &Client) -> skie_podman::Result<Snapshot> {
             .into_iter()
             .filter(|container| !container.is_infra)
             .collect(),
+        images: client.images()?,
     })
 }
 

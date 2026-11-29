@@ -6,6 +6,9 @@
 //! - [`engine`] talks to Podman on background threads and reports back with messages.
 //! - [`app`] owns the state and reacts to key presses and engine messages.
 //! - [`containers`] holds the Containers page's selection, filter and prompts.
+//! - [`list`] is the selection, filter and prompt state every list page shares; [`containers`]
+//!   and [`images`] add each page's rows and actions.
+//! - [`fmt`] formats sizes and ages for display.
 //! - [`detail`] holds a container's log and inspect views.
 //! - [`ui`] turns that state into widgets; it never mutates anything.
 //! - [`event`] merges terminal input and engine reports into one stream.
@@ -16,5 +19,8 @@ pub mod containers;
 pub mod detail;
 pub mod engine;
 pub mod event;
+pub mod fmt;
+pub mod images;
+pub mod list;
 pub mod page;
 pub mod ui;

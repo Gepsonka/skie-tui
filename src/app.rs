@@ -9,6 +9,7 @@ use crate::containers::{ContainersView, KeyResult};
 use crate::detail::{Detail, DetailKey, Tab};
 use crate::engine::{Command, Connection, Msg, Snapshot};
 use crate::event::AppEvent;
+use crate::images::{ImagesView, KeyResult as ImageKey};
 use crate::page::Page;
 use crate::ui;
 
@@ -29,6 +30,7 @@ pub struct App {
     connection: Connection,
     snapshot: Snapshot,
     containers: ContainersView,
+    images: ImagesView,
     notice: Option<Notice>,
     /// The open container detail view, which covers the page while it exists.
     detail: Option<Detail>,
@@ -46,6 +48,7 @@ impl App {
             connection: Connection::default(),
             snapshot: Snapshot::default(),
             containers: ContainersView::default(),
+            images: ImagesView::default(),
             notice: None,
             detail: None,
             next_session: 1,
@@ -81,6 +84,11 @@ impl App {
     /// The Containers page state.
     pub const fn containers(&self) -> &ContainersView {
         &self.containers
+    }
+
+    /// The Images page state.
+    pub const fn images(&self) -> &ImagesView {
+        &self.images
     }
 
     /// The latest notice, until the next key press.
@@ -204,6 +212,16 @@ impl App {
                     return;
                 }
                 KeyResult::Ignored => {}
+            }
+        }
+        if self.page == Page::Images {
+            match self.images.handle_key(key, &self.snapshot.images) {
+                ImageKey::Handled => return,
+                ImageKey::Command(command) => {
+                    self.send(command);
+                    return;
+                }
+                ImageKey::Ignored => {}
             }
         }
         self.handle_global_key(key);
@@ -546,6 +564,64 @@ mod tests {
             app.detail().expect("open").visible_logs(10).is_empty(),
             "a late chunk from the closed stream is dropped"
         );
+    }
+
+    #[test]
+    fn image_keys_send_pull_and_remove_commands() {
+        let (mut app, inbox) = app();
+        app.handle_msg(Msg::State {
+            connection: Connection::Running,
+            snapshot: Some(Box::new(Snapshot {
+                images: vec![skie_podman::models::Image {
+                    id: "sha256:abc".to_owned(),
+                    repo_tags: vec!["alpine:3".to_owned()],
+                    ..skie_podman::models::Image::default()
+                }],
+                ..Snapshot::default()
+            })),
+        });
+        app.handle_key(press(KeyCode::Char('3')));
+        assert_eq!(app.page(), Page::Images, "3 is the Images tab");
+
+        app.handle_key(press(KeyCode::Char('d')));
+        app.handle_key(press(KeyCode::Char('y')));
+        assert_eq!(
+            inbox.try_recv(),
+            Ok(Command::RemoveImage {
+                id: "sha256:abc".to_owned(),
+                name: "alpine:3".to_owned()
+            }),
+            "d then y removes"
+        );
+
+        app.handle_key(press(KeyCode::Char('p')));
+        for typed in "redis".chars() {
+            app.handle_key(press(KeyCode::Char(typed)));
+        }
+        app.handle_key(press(KeyCode::Enter));
+        assert_eq!(
+            inbox.try_recv(),
+            Ok(Command::PullImage {
+                reference: "redis".to_owned()
+            }),
+            "p, text, enter pulls"
+        );
+    }
+
+    #[test]
+    fn typing_a_pull_reference_does_not_switch_pages_or_quit() {
+        let (mut app, _inbox) = app();
+        app.handle_key(press(KeyCode::Char('3')));
+        app.handle_key(press(KeyCode::Char('p')));
+        for typed in "q1h".chars() {
+            app.handle_key(press(KeyCode::Char(typed)));
+        }
+        assert_eq!(
+            app.page(),
+            Page::Images,
+            "digits and h are text in a prompt"
+        );
+        assert!(!app.should_quit(), "q is text in a prompt");
     }
 
     #[test]

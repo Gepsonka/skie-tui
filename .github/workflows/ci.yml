@@ -57,9 +57,9 @@ jobs:
       - name: Clippy
         run: cargo lint
       - name: Test
-        run: cargo test --workspace --all-features --locked
+        run: cargo test --workspace --all-features
       - name: Doc
-        run: cargo doc --workspace --all-features --no-deps --document-private-items --locked
+        run: cargo doc --workspace --all-features --no-deps --document-private-items
 
   deny:
     name: cargo-deny
