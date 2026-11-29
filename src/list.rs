@@ -6,7 +6,7 @@
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use crate::engine::Command;
+use crate::engine::{Command, Resource};
 
 /// What a list page needs to know about one of its rows.
 pub trait Row {
@@ -66,6 +66,15 @@ pub enum PageKey {
     Handled,
     /// Consumed, and the engine should do something.
     Command(Command),
+    /// Consumed; show the detail view of a resource.
+    Open {
+        /// What kind of resource it is.
+        resource: Resource,
+        /// Its id.
+        id: String,
+        /// Its display name.
+        name: String,
+    },
 }
 
 /// Handle a key on a list page that needs nothing beyond the shared behaviour plus a few keys

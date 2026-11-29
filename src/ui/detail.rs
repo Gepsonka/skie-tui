@@ -50,7 +50,7 @@ pub(super) fn render(detail: &Detail, frame: &mut Frame<'_>, area: Rect) {
     frame.render_widget(paragraph.block(block), area);
 }
 
-/// ` web · [Logs] Inspect · following `
+/// ` web · [Logs] Inspect · following `, or ` pod web · Inspect ` for resources without logs.
 fn title(detail: &Detail) -> Line<'static> {
     let tab = |tab: Tab| {
         if tab == detail.tab() {
@@ -62,12 +62,24 @@ fn title(detail: &Detail) -> Line<'static> {
             Span::raw(tab.title())
         }
     };
-    let mut spans = vec![
-        Span::raw(format!(" {} · ", detail.name())),
-        tab(Tab::Logs),
-        Span::raw(" "),
-        tab(Tab::Inspect),
-    ];
+    // Only containers have logs, so for anything else the title names the kind and has one tab.
+    let mut spans = if detail.has_logs() {
+        vec![
+            Span::raw(format!(" {} · ", detail.name())),
+            tab(Tab::Logs),
+            Span::raw(" "),
+            tab(Tab::Inspect),
+        ]
+    } else {
+        vec![
+            Span::raw(format!(
+                " {} {} · ",
+                detail.resource().noun(),
+                detail.name()
+            )),
+            tab(Tab::Inspect),
+        ]
+    };
     if detail.tab() == Tab::Logs {
         let state = match detail.log_state() {
             LogState::Streaming if detail.following() => " · following",
@@ -87,6 +99,11 @@ fn title(detail: &Detail) -> Line<'static> {
     Line::from(spans)
 }
 
-/// The key hint line for the detail view.
-pub(super) const HELP: &str =
-    " j/k: scroll   PgUp/PgDn   g/G: top/bottom   f: follow   Tab: logs/inspect   q/Esc: back ";
+/// The key hint line for the detail view of `detail`.
+pub(super) const fn help(detail: &Detail) -> &'static str {
+    if detail.has_logs() {
+        " j/k: scroll   PgUp/PgDn   g/G: top/bottom   f: follow   Tab: logs/inspect   q/Esc: back "
+    } else {
+        " j/k: scroll   PgUp/PgDn   g/G: top/bottom   q/Esc: back "
+    }
+}

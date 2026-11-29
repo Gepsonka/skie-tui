@@ -3,7 +3,7 @@
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use skie_podman::models::Volume;
 
-use crate::engine::Command;
+use crate::engine::{Command, Resource};
 use crate::list::{ListState, PageKey, Row, dispatch};
 
 impl Row for Volume {
@@ -38,11 +38,20 @@ pub fn handle_key(list: &mut ListState, key: KeyEvent, all: &[Volume]) -> PageKe
 }
 
 fn own_key(list: &mut ListState, key: KeyEvent, all: &[Volume]) -> PageKey {
-    if key.code == KeyCode::Char('d') {
-        list.ask_remove(all);
-        PageKey::Handled
-    } else {
-        PageKey::Ignored
+    match key.code {
+        KeyCode::Char('d') => {
+            list.ask_remove(all);
+            PageKey::Handled
+        }
+        KeyCode::Enter | KeyCode::Char('i') => {
+            list.selected(all)
+                .map_or(PageKey::Handled, |row| PageKey::Open {
+                    resource: Resource::Volume,
+                    id: row.name.clone(),
+                    name: row.name.clone(),
+                })
+        }
+        _ => PageKey::Ignored,
     }
 }
 
@@ -108,7 +117,7 @@ mod tests {
     fn other_keys_are_left_alone() {
         let all = [volume("pgdata", "local")];
         let mut list = ListState::default();
-        for code in ['s', 'x', 'p', 'i'] {
+        for code in ['s', 'x', 'p'] {
             assert_eq!(
                 handle_key(&mut list, key(KeyCode::Char(code)), &all),
                 PageKey::Ignored,

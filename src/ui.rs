@@ -101,8 +101,8 @@ fn status_line(app: &App) -> Paragraph<'static> {
 
 fn help(app: &App) -> &'static str {
     use crate::list::Mode;
-    if app.detail().is_some() {
-        return detail::HELP;
+    if let Some(open) = app.detail() {
+        return detail::help(open);
     }
     let mode = match app.page() {
         Page::Containers => app.containers().mode(),
@@ -155,7 +155,7 @@ mod tests {
 
     use super::render;
     use crate::app::App;
-    use crate::engine::{Connection, Msg, Snapshot};
+    use crate::engine::{Connection, Msg, Resource, Snapshot};
     use crate::page::Page;
 
     fn screen(app: &App, width: u16, height: u16) -> String {
@@ -316,6 +316,7 @@ mod tests {
         app.handle_key(KeyEvent::new(KeyCode::Char('i'), KeyModifiers::NONE));
         assert!(screen(&app, 100, 12).contains("Loading"), "waiting state");
         app.handle_msg(Msg::Inspect {
+            resource: Resource::Container,
             id: "id-web".to_owned(),
             result: Ok("{\n  \"Name\": \"web\"\n}".to_owned()),
         });
@@ -324,6 +325,7 @@ mod tests {
         assert!(text.contains("[Inspect]"), "{text}");
 
         app.handle_msg(Msg::Inspect {
+            resource: Resource::Container,
             id: "id-web".to_owned(),
             result: Err("no such container".to_owned()),
         });
@@ -556,6 +558,45 @@ mod tests {
         }
         let text = screen(&app, 100, 10);
         assert!(text.contains("No pods match the filter."), "{text}");
+    }
+
+    #[test]
+    fn pods_volumes_and_networks_open_an_inspect_view() {
+        let snapshot = Snapshot {
+            pods: vec![pod("api", "Running")],
+            volumes: vec![Volume {
+                name: "pgdata".to_owned(),
+                ..Volume::default()
+            }],
+            networks: vec![Network {
+                name: "app-net".to_owned(),
+                ..Network::default()
+            }],
+            ..Snapshot::default()
+        };
+        for (digit, resource, id) in [
+            ('2', Resource::Pod, "pod-id-api-0123456789"),
+            ('4', Resource::Volume, "pgdata"),
+            ('5', Resource::Network, "app-net"),
+        ] {
+            let mut app = on_page(snapshot.clone(), digit);
+            app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+            app.handle_msg(Msg::Inspect {
+                resource,
+                id: id.to_owned(),
+                result: Ok("{\n  \"Marker\": 1\n}".to_owned()),
+            });
+            let text = screen(&app, 100, 12);
+            assert!(text.contains("\"Marker\": 1"), "{resource:?}: {text}");
+            assert!(
+                text.contains(resource.noun()),
+                "{resource:?} named in the title: {text}"
+            );
+            assert!(
+                !text.contains("[Logs]"),
+                "{resource:?} has no logs tab: {text}"
+            );
+        }
     }
 
     #[test]

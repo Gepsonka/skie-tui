@@ -10,7 +10,7 @@ mod engine {
 
     use std::process::Command;
 
-    use skie_tui::engine::{Command as EngineCommand, Connection, Engine, Msg};
+    use skie_tui::engine::{Command as EngineCommand, Connection, Engine, Msg, Resource};
 
     const WAIT: Duration = Duration::from_secs(60);
 
@@ -34,7 +34,10 @@ mod engine {
 
         let commands = engine.commands();
         commands
-            .send(EngineCommand::Inspect { id: id.clone() })
+            .send(EngineCommand::Inspect {
+                resource: Resource::Container,
+                id: id.clone(),
+            })
             .expect("the worker is alive");
         commands
             .send(EngineCommand::FollowLogs {
@@ -53,6 +56,7 @@ mod engine {
                 Msg::Inspect {
                     id: answered,
                     result,
+                    ..
                 } => {
                     assert_eq!(answered, id, "answer is for the requested container");
                     let json = result.expect("inspect succeeds");

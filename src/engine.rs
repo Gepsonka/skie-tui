@@ -117,6 +117,31 @@ impl ContainerAction {
     }
 }
 
+/// A kind of thing the engine manages that has an `inspect` view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Resource {
+    /// A container.
+    Container,
+    /// A pod.
+    Pod,
+    /// A named volume.
+    Volume,
+    /// A container network.
+    Network,
+}
+
+impl Resource {
+    /// The lowercase singular name, for titles and messages.
+    pub const fn noun(self) -> &'static str {
+        match self {
+            Self::Container => "container",
+            Self::Pod => "pod",
+            Self::Volume => "volume",
+            Self::Network => "network",
+        }
+    }
+}
+
 /// What can be done to a pod.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PodAction {
@@ -194,8 +219,10 @@ pub enum Command {
         /// What to pull, as typed (`alpine`, `docker.io/library/redis:7`).
         reference: String,
     },
-    /// Fetch a container's `inspect` JSON; answered with [`Msg::Inspect`].
+    /// Fetch a resource's `inspect` JSON; answered with [`Msg::Inspect`].
     Inspect {
+        /// What kind of resource `id` names.
+        resource: Resource,
         /// The container's full id.
         id: String,
     },
@@ -225,8 +252,10 @@ pub enum Msg {
     },
     /// The result of an action: `Ok` is a notice, `Err` the failure message.
     Done(Result<String, String>),
-    /// A container's `inspect` JSON, or why it could not be fetched.
+    /// A resource's `inspect` JSON, or why it could not be fetched.
     Inspect {
+        /// What kind of resource `id` names.
+        resource: Resource,
         /// The container's full id.
         id: String,
         /// The pretty-printed JSON, or the failure message.
@@ -381,7 +410,7 @@ impl Worker {
                     self.remove_image(&id, &name) && self.refresh()
                 }
                 Command::PullImage { reference } => self.pull_image(&reference),
-                Command::Inspect { id } => self.inspect(&id),
+                Command::Inspect { resource, id } => self.inspect(resource, &id),
                 Command::FollowLogs { session, id } => self.follow_logs(session, &id),
                 Command::StopLogs => {
                     self.stop_logs();
@@ -402,16 +431,21 @@ impl Worker {
     }
 
     /// Fetch `inspect` output. `false` means the UI is gone.
-    fn inspect(&self, id: &str) -> bool {
+    fn inspect(&self, resource: Resource, id: &str) -> bool {
         let result = self.current_client().map_or_else(
             || Err("Podman is not connected".to_owned()),
             |client| {
-                client
-                    .inspect_container(id)
-                    .map_err(|error| error.to_string())
+                match resource {
+                    Resource::Container => client.inspect_container(id),
+                    Resource::Pod => client.inspect_pod(id),
+                    Resource::Volume => client.inspect_volume(id),
+                    Resource::Network => client.inspect_network(id),
+                }
+                .map_err(|error| error.to_string())
             },
         );
         (self.send)(Msg::Inspect {
+            resource,
             id: id.to_owned(),
             result,
         })

@@ -7,7 +7,7 @@ use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModif
 
 use crate::containers::{ContainersView, KeyResult};
 use crate::detail::{Detail, DetailKey, Tab};
-use crate::engine::{Command, Connection, Msg, Snapshot};
+use crate::engine::{Command, Connection, Msg, Resource, Snapshot};
 use crate::event::AppEvent;
 use crate::images::ImagesView;
 use crate::list::{ListState, PageKey};
@@ -162,8 +162,16 @@ impl App {
                     is_error: true,
                 });
             }
-            Msg::Inspect { id, result } => {
-                if let Some(detail) = self.detail.as_mut().filter(|open| open.id() == id) {
+            Msg::Inspect {
+                resource,
+                id,
+                result,
+            } => {
+                if let Some(detail) = self
+                    .detail
+                    .as_mut()
+                    .filter(|open| open.resource() == resource && open.id() == id)
+                {
                     detail.set_inspect(result);
                 }
             }
@@ -188,16 +196,19 @@ impl App {
             .filter(|open| open.session() == session)
     }
 
-    /// Open the detail view for a container: start its log stream and fetch its `inspect`.
-    fn open_detail(&mut self, id: String, name: String, tab: Tab) {
+    /// Open the detail view for a resource: fetch its `inspect` and, for containers, start the
+    /// log stream.
+    fn open_detail(&mut self, resource: Resource, id: String, name: String, tab: Tab) {
         let session = self.next_session;
         self.next_session = self.next_session.saturating_add(1);
-        self.detail = Some(Detail::new(id.clone(), name, tab, session));
-        self.send(Command::FollowLogs {
-            session,
-            id: id.clone(),
-        });
-        self.send(Command::Inspect { id });
+        self.detail = Some(Detail::new(resource, id.clone(), name, tab, session));
+        if resource == Resource::Container {
+            self.send(Command::FollowLogs {
+                session,
+                id: id.clone(),
+            });
+        }
+        self.send(Command::Inspect { resource, id });
     }
 
     fn close_detail(&mut self) {
@@ -231,7 +242,7 @@ impl App {
                     return;
                 }
                 KeyResult::Open { id, name, tab } => {
-                    self.open_detail(id, name, tab);
+                    self.open_detail(Resource::Container, id, name, tab);
                     return;
                 }
                 KeyResult::Ignored => {}
@@ -241,6 +252,10 @@ impl App {
             PageKey::Handled => return,
             PageKey::Command(command) => {
                 self.send(command);
+                return;
+            }
+            PageKey::Open { resource, id, name } => {
+                self.open_detail(resource, id, name, Tab::Inspect);
                 return;
             }
             PageKey::Ignored => {}
@@ -296,7 +311,7 @@ mod tests {
     use skie_podman::models::Container;
 
     use super::App;
-    use crate::engine::{Command, Connection, ContainerAction, Msg, Snapshot};
+    use crate::engine::{Command, Connection, ContainerAction, Msg, Resource, Snapshot};
     use crate::page::Page;
 
     fn app() -> (App, Receiver<Command>) {
@@ -484,6 +499,7 @@ mod tests {
         assert_eq!(
             inbox.try_recv(),
             Ok(Command::Inspect {
+                resource: Resource::Container,
                 id: "abc".to_owned()
             }),
             "then inspect"
@@ -560,6 +576,7 @@ mod tests {
         );
 
         app.handle_msg(Msg::Inspect {
+            resource: Resource::Container,
             id: "other".to_owned(),
             result: Ok("{}".to_owned()),
         });
@@ -569,6 +586,7 @@ mod tests {
             "inspect of another container is ignored"
         );
         app.handle_msg(Msg::Inspect {
+            resource: Resource::Container,
             id: "abc".to_owned(),
             result: Ok("{}".to_owned()),
         });

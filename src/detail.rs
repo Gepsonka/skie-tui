@@ -8,6 +8,8 @@ use std::collections::VecDeque;
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
+use crate::engine::Resource;
+
 /// Log lines kept in memory; older ones are dropped.
 pub const MAX_LOG_LINES: usize = 5_000;
 /// Height assumed until the first render reports the real one.
@@ -75,6 +77,7 @@ pub enum DetailKey {
 /// The state of one open container detail view.
 #[derive(Debug)]
 pub struct Detail {
+    resource: Resource,
     id: String,
     name: String,
     tab: Tab,
@@ -93,9 +96,16 @@ pub struct Detail {
 }
 
 impl Detail {
-    /// A detail view for container `id`, showing logs of stream `session`.
-    pub const fn new(id: String, name: String, tab: Tab, session: u64) -> Self {
+    /// A detail view for the `resource` called `id`. Only containers have logs (of stream
+    /// `session`); everything else shows `inspect` output and ignores `tab`.
+    pub const fn new(resource: Resource, id: String, name: String, tab: Tab, session: u64) -> Self {
+        let tab = if matches!(resource, Resource::Container) {
+            tab
+        } else {
+            Tab::Inspect
+        };
         Self {
+            resource,
             id,
             name,
             tab,
@@ -110,7 +120,17 @@ impl Detail {
         }
     }
 
-    /// The container's full id.
+    /// What kind of resource this view is about.
+    pub const fn resource(&self) -> Resource {
+        self.resource
+    }
+
+    /// Whether there are logs to show (only containers have them).
+    pub const fn has_logs(&self) -> bool {
+        matches!(self.resource, Resource::Container)
+    }
+
+    /// The resource's full id.
     pub fn id(&self) -> &str {
         &self.id
     }
@@ -284,8 +304,8 @@ impl Detail {
         let page = self.rows().saturating_sub(1).max(MIN_PAGE);
         match key.code {
             KeyCode::Esc | KeyCode::Char('q') | KeyCode::Backspace => return DetailKey::Close,
-            KeyCode::Tab | KeyCode::BackTab => self.tab = self.tab.other(),
-            KeyCode::Char('l') => self.tab = Tab::Logs,
+            KeyCode::Tab | KeyCode::BackTab if self.has_logs() => self.tab = self.tab.other(),
+            KeyCode::Char('l') if self.has_logs() => self.tab = Tab::Logs,
             KeyCode::Char('i') => self.tab = Tab::Inspect,
             KeyCode::Up | KeyCode::Char('k') => self.scroll(true, 1),
             KeyCode::Down | KeyCode::Char('j') => self.scroll(false, 1),
@@ -293,7 +313,7 @@ impl Detail {
             KeyCode::PageDown | KeyCode::Char(' ') => self.scroll(false, page),
             KeyCode::Home | KeyCode::Char('g') => self.jump(true),
             KeyCode::End | KeyCode::Char('G') => self.jump(false),
-            KeyCode::Char('f') => {
+            KeyCode::Char('f') if self.has_logs() => {
                 self.tab = Tab::Logs;
                 self.from_bottom = usize::from(self.following());
                 self.clamp_logs();
@@ -351,9 +371,16 @@ mod tests {
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
     use super::{Detail, DetailKey, Inspect, LogState, MAX_LOG_LINES, Tab, sanitize};
+    use crate::engine::Resource;
 
     fn detail(tab: Tab) -> Detail {
-        let detail = Detail::new("id".to_owned(), "web".to_owned(), tab, 7);
+        let detail = Detail::new(
+            Resource::Container,
+            "id".to_owned(),
+            "web".to_owned(),
+            tab,
+            7,
+        );
         detail.note_viewport(5);
         detail
     }
@@ -524,6 +551,24 @@ mod tests {
             "error shown instead of text"
         );
         assert!(detail.visible_inspect(5).is_empty(), "nothing to scroll");
+    }
+
+    #[test]
+    fn resources_other_than_containers_only_have_inspect() {
+        for resource in [Resource::Pod, Resource::Volume, Resource::Network] {
+            let mut detail = Detail::new(resource, "id".to_owned(), "x".to_owned(), Tab::Logs, 0);
+            assert!(!detail.has_logs(), "{resource:?} has no logs");
+            assert_eq!(detail.tab(), Tab::Inspect, "{resource:?} opens on inspect");
+            for code in [
+                KeyCode::Tab,
+                KeyCode::BackTab,
+                KeyCode::Char('l'),
+                KeyCode::Char('f'),
+            ] {
+                detail.handle_key(key(code));
+                assert_eq!(detail.tab(), Tab::Inspect, "{code:?} cannot leave inspect");
+            }
+        }
     }
 
     #[test]

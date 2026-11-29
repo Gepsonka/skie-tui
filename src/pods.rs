@@ -3,7 +3,7 @@
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use skie_podman::models::Pod;
 
-use crate::engine::{Command, PodAction};
+use crate::engine::{Command, PodAction, Resource};
 use crate::list::{ListState, PageKey, Row, dispatch};
 
 impl Row for Pod {
@@ -49,6 +49,14 @@ fn own_key(list: &mut ListState, key: KeyEvent, all: &[Pod]) -> PageKey {
         KeyCode::Char('d') => {
             list.ask_remove(all);
             PageKey::Handled
+        }
+        KeyCode::Enter | KeyCode::Char('i') => {
+            list.selected(all)
+                .map_or(PageKey::Handled, |pod| PageKey::Open {
+                    resource: Resource::Pod,
+                    id: pod.id.clone(),
+                    name: pod.name.clone(),
+                })
         }
         _ => PageKey::Ignored,
     }
@@ -192,7 +200,7 @@ mod tests {
     fn unrelated_keys_fall_through_and_empty_lists_are_safe() {
         let all = sample();
         let mut list = ListState::default();
-        for code in ['i', 'p', 'r', 'o'] {
+        for code in ['p', 'r', 'o'] {
             assert_eq!(
                 handle_key(&mut list, key(KeyCode::Char(code)), &all),
                 PageKey::Ignored,
