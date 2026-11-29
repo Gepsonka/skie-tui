@@ -14,16 +14,25 @@ pub(super) fn render(app: &App, frame: &mut Frame<'_>, area: Rect) {
     let view = app.containers();
     let all = &app.snapshot().containers;
     let rows = view.visible(all);
+    // Names are what people look for, so give the longest one room (within reason) before the
+    // flexible columns share what is left.
+    let name_width = rows
+        .iter()
+        .map(|container| container.name().chars().count())
+        .max()
+        .unwrap_or(0)
+        .clamp(8, 40);
+    let name_width = u16::try_from(name_width).unwrap_or(40);
     let spec = Spec {
         title: "Containers",
         empty: "No containers yet.",
         header: &["NAME", "IMAGE", "STATE", "STATUS", "PORTS"],
         widths: &[
-            Constraint::Percentage(20),
-            Constraint::Percentage(28),
+            Constraint::Length(name_width),
+            Constraint::Fill(2),
             Constraint::Length(9),
-            Constraint::Percentage(18),
-            Constraint::Fill(1),
+            Constraint::Length(18),
+            Constraint::Fill(2),
         ],
         cells: &|container: &Container| {
             vec![

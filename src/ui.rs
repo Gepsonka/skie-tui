@@ -284,6 +284,14 @@ mod tests {
     }
 
     #[test]
+    fn long_container_names_are_not_cut_off() {
+        let name = "supabase_realtime_some-long-project-name";
+        let app = connected(vec![container(name, "running")]);
+        let text = screen(&app, 140, 10);
+        assert!(text.contains(name), "{name} missing from {text}");
+    }
+
+    #[test]
     fn an_empty_engine_says_there_are_no_containers() {
         let text = screen(&connected(Vec::new()), 100, 10);
         assert!(text.contains("No containers"), "{text}");
