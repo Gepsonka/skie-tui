@@ -57,6 +57,7 @@ pub fn handle_key(list: &mut ListState, key: KeyEvent, all: &[Network]) -> PageK
         key,
         all,
         |name, _| Command::RemoveNetwork { name },
+        Some(Command::PruneNetworks),
         own_key,
     )
 }
@@ -65,6 +66,10 @@ fn own_key(list: &mut ListState, key: KeyEvent, all: &[Network]) -> PageKey {
     match key.code {
         KeyCode::Char('d') => {
             list.ask_remove(all);
+            PageKey::Handled
+        }
+        KeyCode::Char('P') => {
+            list.ask_prune();
             PageKey::Handled
         }
         KeyCode::Enter | KeyCode::Char('i') => {
@@ -157,6 +162,18 @@ mod tests {
         net.dns_enabled = true;
         net.internal = true;
         assert_eq!(format_flags(&net), "dns, internal", "enabled flags only");
+    }
+
+    #[test]
+    fn capital_p_then_y_prunes_unused_networks() {
+        let all = [network("app", "10.89.0.0/24")];
+        let mut list = ListState::default();
+        handle_key(&mut list, key(KeyCode::Char('P')), &all);
+        assert_eq!(
+            handle_key(&mut list, key(KeyCode::Char('y')), &all),
+            PageKey::Command(Command::PruneNetworks),
+            "y prunes"
+        );
     }
 
     #[test]

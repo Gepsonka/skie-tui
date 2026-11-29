@@ -81,7 +81,7 @@ impl ContainersView {
     /// Handle one key press against the current container list.
     pub fn handle_key(&mut self, key: KeyEvent, all: &[Container]) -> KeyResult {
         match self.list.handle_key(key, all) {
-            ListKey::Handled | ListKey::Submitted(_) => KeyResult::Handled,
+            ListKey::Handled | ListKey::Submitted(_) | ListKey::Prune => KeyResult::Handled,
             ListKey::Refresh => KeyResult::Command(Command::Refresh),
             ListKey::Remove { id, name } => KeyResult::Command(Command::Container {
                 action: ContainerAction::Remove,

@@ -116,6 +116,13 @@ fn help(app: &App) -> &'static str {
         Mode::Filtering => " type to filter   Enter: keep   Esc: clear ",
         Mode::Prompting(_) => " type an image to pull   Enter: pull   Esc: cancel ",
         Mode::ConfirmRemove { .. } => " y: remove   any other key: cancel ",
+        Mode::ConfirmPrune => " y: prune   any other key: cancel ",
+        Mode::Browsing if matches!(app.page(), Page::Volumes | Page::Networks) => {
+            " j/k move  Enter inspect  d remove  P prune unused  / filter  q quit "
+        }
+        Mode::Browsing if app.page() == Page::Pods => {
+            " j/k move  Enter inspect  s start  x stop  d remove  / filter  q quit "
+        }
         Mode::Browsing if app.page() == Page::Images => {
             " j/k move  p pull  d remove  / filter  R refresh  Tab page  q quit "
         }
@@ -597,6 +604,27 @@ mod tests {
                 "{resource:?} has no logs tab: {text}"
             );
         }
+    }
+
+    #[test]
+    fn pruning_asks_in_plain_words_about_data_loss() {
+        let mut app = on_page(
+            Snapshot {
+                volumes: vec![Volume {
+                    name: "pgdata".to_owned(),
+                    ..Volume::default()
+                }],
+                ..Snapshot::default()
+            },
+            '4',
+        );
+        app.handle_key(KeyEvent::new(KeyCode::Char('P'), KeyModifiers::NONE));
+        let text = screen(&app, 120, 12);
+        assert!(
+            text.contains("Delete ALL unused volumes and their data?"),
+            "{text}"
+        );
+        assert!(text.contains("y: prune"), "help follows the prompt: {text}");
     }
 
     #[test]

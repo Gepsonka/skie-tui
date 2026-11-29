@@ -63,7 +63,7 @@ impl ImagesView {
     /// Handle one key press against the current image list.
     pub fn handle_key(&mut self, key: KeyEvent, all: &[Image]) -> KeyResult {
         match self.list.handle_key(key, all) {
-            ListKey::Handled => KeyResult::Handled,
+            ListKey::Handled | ListKey::Prune => KeyResult::Handled,
             ListKey::Refresh => KeyResult::Command(Command::Refresh),
             ListKey::Remove { id, name } => KeyResult::Command(Command::RemoveImage { id, name }),
             ListKey::Submitted(reference) => KeyResult::Command(Command::PullImage { reference }),

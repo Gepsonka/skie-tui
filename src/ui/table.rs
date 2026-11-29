@@ -23,6 +23,8 @@ pub(super) struct Spec<'a, T> {
     pub cells: &'a dyn Fn(&T) -> Vec<Cell<'static>>,
     /// The question asked before removing the row with this name.
     pub confirm: &'a dyn Fn(&str) -> String,
+    /// The question asked before pruning everything unused, if the page can prune.
+    pub prune: &'a str,
     /// The label in front of the text prompt, if the page has one.
     pub prompt: &'a str,
 }
@@ -99,6 +101,7 @@ pub(super) fn render<T>(frame: &mut Frame<'_>, area: Rect, spec: &Spec<'_, T>, d
     }
 
     match data.mode {
+        Mode::ConfirmPrune => popup(frame, area, spec.prune.to_owned(), Color::Red),
         Mode::ConfirmRemove { name, .. } => popup(frame, area, (spec.confirm)(name), Color::Red),
         Mode::Prompting(text) => {
             popup(frame, area, format!("{} {text}█", spec.prompt), Color::Cyan);

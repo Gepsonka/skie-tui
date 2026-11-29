@@ -48,6 +48,7 @@ pub(super) fn pods(app: &App, frame: &mut Frame<'_>, area: Rect) {
             ]
         },
         confirm: &|name| format!("Remove pod {name} and its containers? (y/N)"),
+        prune: "",
         prompt: "",
     };
     table::render_list(frame, area, &spec, app.pods(), &app.snapshot().pods);
@@ -74,6 +75,7 @@ pub(super) fn volumes(app: &App, frame: &mut Frame<'_>, area: Rect) {
             ]
         },
         confirm: &|name| format!("Remove volume {name}? (y/N)"),
+        prune: "Delete ALL unused volumes and their data? (y/N)",
         prompt: "",
     };
     table::render_list(frame, area, &spec, app.volumes(), &app.snapshot().volumes);
@@ -102,6 +104,7 @@ pub(super) fn networks(app: &App, frame: &mut Frame<'_>, area: Rect) {
             ]
         },
         confirm: &|name| format!("Remove network {name}? (y/N)"),
+        prune: "Remove all unused networks? (y/N)",
         prompt: "",
     };
     table::render_list(frame, area, &spec, app.networks(), &app.snapshot().networks);

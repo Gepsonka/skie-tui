@@ -28,6 +28,8 @@ pub enum Mode {
     Filtering,
     /// Typing a line of text for the page (for example an image to pull).
     Prompting(String),
+    /// Waiting for `y` before pruning everything unused.
+    ConfirmPrune,
     /// Waiting for `y` before removing a row.
     ConfirmRemove {
         /// The row's id.
@@ -53,6 +55,8 @@ pub enum ListKey {
         /// The row's display name.
         name: String,
     },
+    /// The user confirmed pruning.
+    Prune,
     /// The user submitted the text prompt.
     Submitted(String),
 }
@@ -80,19 +84,22 @@ pub enum PageKey {
 /// Handle a key on a list page that needs nothing beyond the shared behaviour plus a few keys
 /// of its own.
 ///
-/// `remove` turns a confirmed removal into the page's command; `own` interprets any key the
-/// shared list handling left alone (it is never called for Ctrl combinations).
+/// `remove` turns a confirmed removal into the page's command, `prune` is the command a
+/// confirmed prune runs (if the page has one); `own` interprets any key the shared list handling
+/// left alone (it is never called for Ctrl combinations).
 pub fn dispatch<T: Row>(
     list: &mut ListState,
     key: KeyEvent,
     all: &[T],
     remove: fn(String, String) -> Command,
+    prune: Option<Command>,
     own: fn(&mut ListState, KeyEvent, &[T]) -> PageKey,
 ) -> PageKey {
     match list.handle_key(key, all) {
         ListKey::Handled | ListKey::Submitted(_) => PageKey::Handled,
         ListKey::Refresh => PageKey::Command(Command::Refresh),
         ListKey::Remove { id, name } => PageKey::Command(remove(id, name)),
+        ListKey::Prune => prune.map_or(PageKey::Handled, PageKey::Command),
         ListKey::Unhandled if key.modifiers.contains(KeyModifiers::CONTROL) => PageKey::Ignored,
         ListKey::Unhandled => own(list, key, all),
     }
@@ -158,6 +165,11 @@ impl ListState {
         }
     }
 
+    /// Ask for confirmation before pruning everything unused.
+    pub fn ask_prune(&mut self) {
+        self.mode = Mode::ConfirmPrune;
+    }
+
     /// Start an empty text prompt.
     pub fn start_prompt(&mut self) {
         self.mode = Mode::Prompting(String::new());
@@ -188,7 +200,7 @@ impl ListState {
         match &self.mode {
             Mode::Filtering => self.filtering_key(key),
             Mode::Prompting(_) => self.prompting_key(key),
-            Mode::ConfirmRemove { .. } => self.confirm_key(key),
+            Mode::ConfirmRemove { .. } | Mode::ConfirmPrune => self.confirm_key(key),
             Mode::Browsing => self.browsing_key(key, all),
         }
     }
@@ -236,13 +248,14 @@ impl ListState {
     }
 
     fn confirm_key(&mut self, key: KeyEvent) -> ListKey {
-        let Mode::ConfirmRemove { id, name } = std::mem::take(&mut self.mode) else {
+        let asked = std::mem::take(&mut self.mode);
+        if !matches!(key.code, KeyCode::Char('y' | 'Y')) {
             return ListKey::Handled;
-        };
-        if matches!(key.code, KeyCode::Char('y' | 'Y')) {
-            ListKey::Remove { id, name }
-        } else {
-            ListKey::Handled
+        }
+        match asked {
+            Mode::ConfirmRemove { id, name } => ListKey::Remove { id, name },
+            Mode::ConfirmPrune => ListKey::Prune,
+            Mode::Browsing | Mode::Filtering | Mode::Prompting(_) => ListKey::Handled,
         }
     }
 
@@ -381,6 +394,26 @@ mod tests {
             "anything else cancels"
         );
         assert_eq!(*list.mode(), Mode::Browsing, "prompt closed");
+    }
+
+    #[test]
+    fn pruning_is_confirmed_by_y_only() {
+        let mut list = ListState::default();
+        list.ask_prune();
+        assert_eq!(*list.mode(), Mode::ConfirmPrune, "asks first");
+        assert_eq!(
+            list.handle_key(key(KeyCode::Char('y')), NONE),
+            ListKey::Prune,
+            "y confirms"
+        );
+        assert_eq!(*list.mode(), Mode::Browsing, "prompt closed");
+        list.ask_prune();
+        assert_eq!(
+            list.handle_key(key(KeyCode::Enter), NONE),
+            ListKey::Handled,
+            "anything else cancels"
+        );
+        assert_eq!(*list.mode(), Mode::Browsing, "cancelled");
     }
 
     #[test]

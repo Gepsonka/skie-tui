@@ -33,6 +33,7 @@ pub fn handle_key(list: &mut ListState, key: KeyEvent, all: &[Volume]) -> PageKe
         key,
         all,
         |name, _| Command::RemoveVolume { name },
+        Some(Command::PruneVolumes),
         own_key,
     )
 }
@@ -41,6 +42,10 @@ fn own_key(list: &mut ListState, key: KeyEvent, all: &[Volume]) -> PageKey {
     match key.code {
         KeyCode::Char('d') => {
             list.ask_remove(all);
+            PageKey::Handled
+        }
+        KeyCode::Char('P') => {
+            list.ask_prune();
             PageKey::Handled
         }
         KeyCode::Enter | KeyCode::Char('i') => {
@@ -111,6 +116,25 @@ mod tests {
             handle_key(&mut list, key(KeyCode::Char(typed)), &all);
         }
         assert_eq!(list.visible(&all).len(), 1, "mountpoint matches");
+    }
+
+    #[test]
+    fn capital_p_then_y_prunes_unused_volumes() {
+        let all = [volume("pgdata", "local")];
+        let mut list = ListState::default();
+        handle_key(&mut list, key(KeyCode::Char('P')), &all);
+        assert_eq!(*list.mode(), Mode::ConfirmPrune, "asks first");
+        assert_eq!(
+            handle_key(&mut list, key(KeyCode::Char('y')), &all),
+            PageKey::Command(Command::PruneVolumes),
+            "y prunes"
+        );
+        handle_key(&mut list, key(KeyCode::Char('P')), &[]);
+        assert_eq!(
+            handle_key(&mut list, key(KeyCode::Char('n')), &[]),
+            PageKey::Handled,
+            "n cancels, even with no volumes listed"
+        );
     }
 
     #[test]

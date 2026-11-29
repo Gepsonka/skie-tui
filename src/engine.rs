@@ -20,6 +20,7 @@ use std::time::Duration;
 use skie_podman::events::{self, Update};
 use skie_podman::models::{Container, Image, Info, Network, Pod, Volume};
 use skie_podman::{CancelHandle, Client, LogOptions, LogStream, machine};
+use skie_podman::{PrunedNetwork, PrunedVolume};
 
 /// How often to refresh when no event arrived (events normally trigger refreshes sooner).
 const FALLBACK_POLL: Duration = Duration::from_secs(30);
@@ -196,6 +197,10 @@ pub enum Command {
         /// The pod's display name.
         name: String,
     },
+    /// Remove every volume no container uses, then refresh. The data in them is lost.
+    PruneVolumes,
+    /// Remove every network no container uses, then refresh.
+    PruneNetworks,
     /// Remove a volume (not forced: one in use is refused), then refresh.
     RemoveVolume {
         /// The volume's name, which is also its id.
@@ -392,6 +397,20 @@ impl Worker {
                 Command::Pod { action, id, name } => {
                     self.act_on_pod(action, &id, &name) && self.refresh()
                 }
+                Command::PruneVolumes => {
+                    self.notify("prune volumes", |client| {
+                        client
+                            .prune_volumes()
+                            .map(|pruned| describe_volume_prune(&pruned))
+                    }) && self.refresh()
+                }
+                Command::PruneNetworks => {
+                    self.notify("prune networks", |client| {
+                        client
+                            .prune_networks()
+                            .map(|pruned| describe_network_prune(&pruned))
+                    }) && self.refresh()
+                }
                 Command::RemoveVolume { name } => {
                     self.report(
                         &format!("Removed volume {name}"),
@@ -490,23 +509,29 @@ impl Worker {
         *self.client.lock().unwrap_or_else(PoisonError::into_inner) = client;
     }
 
-    /// Run `call` against the connected client and report the outcome as a notice: `done` on
+    /// Run `call` against the connected client and report the outcome as a notice: its text on
     /// success, "Could not `failed`: why" otherwise. `false` means the UI is gone.
+    fn notify(
+        &self,
+        failed: &str,
+        call: impl FnOnce(&Client) -> skie_podman::Result<String>,
+    ) -> bool {
+        let outcome = self.current_client().map_or_else(
+            || Err("Podman is not connected".to_owned()),
+            |client| call(&client).map_err(|error| error.to_string()),
+        );
+        let notice = outcome.map_err(|error| format!("Could not {failed}: {error}"));
+        (self.send)(Msg::Done(notice))
+    }
+
+    /// Like [`Worker::notify`] for calls that return nothing: `done` is the success text.
     fn report(
         &self,
         done: &str,
         failed: &str,
         call: impl FnOnce(&Client) -> skie_podman::Result<()>,
     ) -> bool {
-        let outcome = self.current_client().map_or_else(
-            || Err("Podman is not connected".to_owned()),
-            |client| call(&client).map_err(|error| error.to_string()),
-        );
-        let notice = match outcome {
-            Ok(()) => Ok(done.to_owned()),
-            Err(error) => Err(format!("Could not {failed}: {error}")),
-        };
-        (self.send)(Msg::Done(notice))
+        self.notify(failed, |client| call(client).map(|()| done.to_owned()))
     }
 
     /// Run a container action and report its outcome.
@@ -627,6 +652,49 @@ fn discover(
     }
 }
 
+/// The notice for a finished volume prune.
+fn describe_volume_prune(pruned: &[PrunedVolume]) -> String {
+    let removed: Vec<&PrunedVolume> = pruned
+        .iter()
+        .filter(|entry| entry.error.is_none())
+        .collect();
+    let freed: u64 = removed
+        .iter()
+        .map(|entry| entry.size)
+        .fold(0, u64::saturating_add);
+    let failed = pruned.len().saturating_sub(removed.len());
+    let mut text = match removed.len() {
+        0 => "No unused volumes".to_owned(),
+        1 => "Removed 1 unused volume".to_owned(),
+        count => format!("Removed {count} unused volumes"),
+    };
+    if freed > 0 {
+        text = format!(
+            "{text}, freed {}",
+            crate::fmt::format_size(i64::try_from(freed).unwrap_or(i64::MAX))
+        );
+    }
+    if failed > 0 {
+        text = format!("{text} ({failed} could not be removed)");
+    }
+    text
+}
+
+/// The notice for a finished network prune.
+fn describe_network_prune(pruned: &[PrunedNetwork]) -> String {
+    let removed = pruned.iter().filter(|entry| entry.error.is_none()).count();
+    let failed = pruned.len().saturating_sub(removed);
+    let mut text = match removed {
+        0 => "No unused networks".to_owned(),
+        1 => "Removed 1 unused network".to_owned(),
+        count => format!("Removed {count} unused networks"),
+    };
+    if failed > 0 {
+        text = format!("{text} ({failed} could not be removed)");
+    }
+    text
+}
+
 /// Read `stream` until it ends, reporting each chunk as text. Runs on its own thread.
 fn pump_logs(stream: &mut LogStream, session: u64, send: &Reporter) {
     let mut decoder = Utf8Decoder::default();
@@ -709,7 +777,67 @@ fn fetch(client: &Client) -> skie_podman::Result<Snapshot> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Command, Connection, ContainerAction, Utf8Decoder, without_refreshes};
+    use skie_podman::{PrunedNetwork, PrunedVolume};
+
+    use super::{
+        Command, Connection, ContainerAction, Utf8Decoder, describe_network_prune,
+        describe_volume_prune, without_refreshes,
+    };
+
+    fn volume(name: &str, size: u64, error: Option<&str>) -> PrunedVolume {
+        PrunedVolume {
+            name: name.to_owned(),
+            size,
+            error: error.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn volume_prune_notices_count_what_was_removed_and_freed() {
+        assert_eq!(
+            describe_volume_prune(&[]),
+            "No unused volumes",
+            "nothing to do"
+        );
+        assert_eq!(
+            describe_volume_prune(&[volume("a", 0, None)]),
+            "Removed 1 unused volume",
+            "one, nothing measurable freed"
+        );
+        assert_eq!(
+            describe_volume_prune(&[volume("a", 1_500_000, None), volume("b", 500_000, None)]),
+            "Removed 2 unused volumes, freed 2.0 MB",
+            "sizes add up"
+        );
+        assert_eq!(
+            describe_volume_prune(&[volume("a", 1000, None), volume("b", 9999, Some("busy"))]),
+            "Removed 1 unused volume, freed 1.0 kB (1 could not be removed)",
+            "failures are reported and not counted as freed"
+        );
+    }
+
+    #[test]
+    fn network_prune_notices_count_what_was_removed() {
+        let network = |error: Option<&str>| PrunedNetwork {
+            name: "n".to_owned(),
+            error: error.map(str::to_owned),
+        };
+        assert_eq!(
+            describe_network_prune(&[]),
+            "No unused networks",
+            "nothing to do"
+        );
+        assert_eq!(
+            describe_network_prune(&[network(None)]),
+            "Removed 1 unused network",
+            "one"
+        );
+        assert_eq!(
+            describe_network_prune(&[network(None), network(Some("in use"))]),
+            "Removed 1 unused network (1 could not be removed)",
+            "failures reported"
+        );
+    }
 
     #[test]
     fn coalescing_refreshes_keeps_every_other_command_in_order() {

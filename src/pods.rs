@@ -38,6 +38,7 @@ pub fn handle_key(list: &mut ListState, key: KeyEvent, all: &[Pod]) -> PageKey {
             id,
             name,
         },
+        None,
         own_key,
     )
 }

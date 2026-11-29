@@ -35,6 +35,7 @@ pub(super) fn render(app: &App, frame: &mut Frame<'_>, area: Rect) {
             ]
         },
         confirm: &|name| format!("Remove {name}? (y/N)"),
+        prune: "",
         prompt: "",
     };
     let data = Data {
