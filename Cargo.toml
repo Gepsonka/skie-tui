@@ -17,6 +17,7 @@ ratatui = "0.30"
 # carries the Windows named-pipe transport that is not on skie's main yet); CI checks it out
 # next to this repo.
 skie-podman = { path = "../skie/crates/skie-podman" }
+skie-kube = { path = "../skie/crates/skie-kube" }
 
 # ---- Lints -----------------------------------------------------------------------------------
 # CI (and `cargo lint`) runs clippy with `-D warnings`, so every `warn` below is a hard failure

@@ -53,13 +53,18 @@ pub(super) fn render(detail: &Detail, frame: &mut Frame<'_>, area: Rect) {
 /// ` web · [Logs] Inspect · following `, or ` pod web · Inspect ` for resources without logs.
 fn title(detail: &Detail) -> Line<'static> {
     let tab = |tab: Tab| {
+        let title = if tab == Tab::Inspect {
+            detail.inspect_label()
+        } else {
+            tab.title()
+        };
         if tab == detail.tab() {
             Span::styled(
-                format!("[{}]", tab.title()),
+                format!("[{title}]"),
                 Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD),
             )
         } else {
-            Span::raw(tab.title())
+            Span::raw(title)
         }
     };
     // Only containers have logs, so for anything else the title names the kind and has one tab.

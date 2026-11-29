@@ -1,5 +1,7 @@
 //! The Pods page: the shared list behaviour plus starting, stopping and removing pods.
 
+use std::borrow::Cow;
+
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use skie_podman::models::Pod;
 
@@ -8,8 +10,8 @@ use crate::forms::FormKind;
 use crate::list::{ListState, PageKey, Row, dispatch};
 
 impl Row for Pod {
-    fn id(&self) -> &str {
-        &self.id
+    fn id(&self) -> Cow<'_, str> {
+        Cow::Borrowed(&self.id)
     }
 
     fn label(&self) -> String {

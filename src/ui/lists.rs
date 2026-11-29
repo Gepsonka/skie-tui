@@ -22,6 +22,7 @@ pub(super) fn pods(app: &App, frame: &mut Frame<'_>, area: Rect) {
     let now = now_unix();
     let spec = Spec {
         title: "Pods",
+        noun: "pods",
         empty: "No pods yet.",
         header: &["NAME", "ID", "STATUS", "CONTAINERS", "CREATED"],
         widths: &[
@@ -58,6 +59,7 @@ pub(super) fn volumes(app: &App, frame: &mut Frame<'_>, area: Rect) {
     let now = now_unix();
     let spec = Spec {
         title: "Volumes",
+        noun: "volumes",
         empty: "No volumes yet.",
         header: &["NAME", "DRIVER", "MOUNTPOINT", "CREATED"],
         widths: &[
@@ -85,6 +87,7 @@ pub(super) fn networks(app: &App, frame: &mut Frame<'_>, area: Rect) {
     let now = now_unix();
     let spec = Spec {
         title: "Networks",
+        noun: "networks",
         empty: "No networks yet.",
         header: &["NAME", "DRIVER", "SUBNETS", "OPTIONS", "CREATED"],
         widths: &[

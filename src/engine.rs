@@ -17,6 +17,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
+use crate::kube_worker::{self, KubeCommand, KubeItems, KubeQuery};
+use skie_kube::KubeContext;
+use skie_kube::resources::Namespace;
 use skie_podman::events::{self, Update};
 use skie_podman::models::{Container, Image, Info, Network, Pod, Volume};
 use skie_podman::{CancelHandle, Client, LogOptions, LogStream, machine};
@@ -129,6 +132,8 @@ pub enum Resource {
     Volume,
     /// A container network.
     Network,
+    /// A Kubernetes object (its text is fetched by the Kubernetes thread, not by Podman).
+    Kube,
 }
 
 impl Resource {
@@ -139,6 +144,7 @@ impl Resource {
             Self::Pod => "pod",
             Self::Volume => "volume",
             Self::Network => "network",
+            Self::Kube => "object",
         }
     }
 }
@@ -250,6 +256,8 @@ pub enum Command {
     },
     /// Close the open log stream, if any.
     StopLogs,
+    /// A request for the Kubernetes thread.
+    Kube(KubeCommand),
     /// Stop the worker.
     Shutdown,
 }
@@ -266,7 +274,33 @@ pub enum Msg {
     },
     /// The result of an action: `Ok` is a notice, `Err` the failure message.
     Done(Result<String, String>),
-    /// A resource's `inspect` JSON, or why it could not be fetched.
+    /// The contexts found in the kubeconfig.
+    KubeConfig {
+        /// Every context, in file order.
+        contexts: Vec<KubeContext>,
+        /// The kubeconfig's current context, if it names one.
+        current: Option<String>,
+        /// Files that could not be read or parsed.
+        warnings: Vec<String>,
+        /// Whether a `kubectl` binary was found.
+        kubectl_installed: bool,
+    },
+    /// A context's namespaces, or why it could not be reached.
+    KubeNamespaces {
+        /// The context asked.
+        context: String,
+        /// The namespaces, or the failure.
+        result: Result<Vec<Namespace>, String>,
+    },
+    /// The answer to a list request.
+    KubeItems {
+        /// What was asked.
+        query: KubeQuery,
+        /// The objects, or the failure.
+        result: Result<KubeItems, String>,
+    },
+    /// A resource's `inspect` JSON (or a Kubernetes object's text), or why it could not be
+    /// fetched.
     Inspect {
         /// What kind of resource `id` names.
         resource: Resource,
@@ -315,10 +349,12 @@ impl Engine {
         let stop = Arc::new(AtomicBool::new(false));
         let shared = Arc::new(Mutex::new(None::<Client>));
 
+        let send: Arc<Reporter> = Arc::new(move |msg| reports.send(wrap(msg)).is_ok());
         let worker = Worker {
             socket_override,
             client: Arc::clone(&shared),
-            send: Arc::new(move |msg| reports.send(wrap(msg)).is_ok()),
+            kube: kube_worker::spawn(Arc::clone(&send)),
+            send,
             logs: None,
             backlog: VecDeque::new(),
         };
@@ -362,7 +398,7 @@ impl Drop for Engine {
 }
 
 /// Delivers a report to the UI; returns `false` once the UI is gone.
-type Reporter = dyn Fn(Msg) -> bool + Send + Sync;
+pub(crate) type Reporter = dyn Fn(Msg) -> bool + Send + Sync;
 
 /// The state the worker thread owns.
 struct Worker {
@@ -375,6 +411,8 @@ struct Worker {
     logs: Option<CancelHandle>,
     /// Commands that arrived while a refresh was being coalesced; they run before new ones.
     backlog: VecDeque<Command>,
+    /// The Kubernetes thread's inbox.
+    kube: Sender<KubeCommand>,
 }
 
 impl Worker {
@@ -460,6 +498,7 @@ impl Worker {
                     self.remove_image(&id, &name) && self.refresh()
                 }
                 Command::PullImage { reference } => self.pull_image(&reference),
+                Command::Kube(command) => self.kube.send(command).is_ok(),
                 Command::Inspect { resource, id } => self.inspect(resource, &id),
                 Command::FollowLogs { session, id } => self.follow_logs(session, &id),
                 Command::StopLogs => {
@@ -472,6 +511,7 @@ impl Worker {
             }
         }
         self.stop_logs();
+        drop(self.kube.send(KubeCommand::Shutdown));
     }
 
     fn stop_logs(&mut self) {
@@ -486,6 +526,7 @@ impl Worker {
             || Err("Podman is not connected".to_owned()),
             |client| {
                 match resource {
+                    Resource::Kube => return Err("not a Podman object".to_owned()),
                     Resource::Container => client.inspect_container(id),
                     Resource::Pod => client.inspect_pod(id),
                     Resource::Volume => client.inspect_volume(id),

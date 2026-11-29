@@ -1,5 +1,7 @@
 //! The Volumes page: the shared list behaviour plus removing volumes.
 
+use std::borrow::Cow;
+
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use skie_podman::models::Volume;
 
@@ -8,8 +10,8 @@ use crate::forms::FormKind;
 use crate::list::{ListState, PageKey, Row, dispatch};
 
 impl Row for Volume {
-    fn id(&self) -> &str {
-        &self.name
+    fn id(&self) -> Cow<'_, str> {
+        Cow::Borrowed(&self.name)
     }
 
     fn label(&self) -> String {

@@ -35,14 +35,14 @@ native Linux sockets).
 | `/`                              | Filter (`Enter` keeps it, `Esc` clears) |
 | `R`, `F5`                        | Refresh now                             |
 | `p` (Images)                     | Pull an image (type a reference, `Enter`) |
+| `?`                              | Key reference for the current page      |
 | `q`, `Esc`, `Ctrl-C`             | Quit                                    |
 
 In a container's detail view: `Tab` (or `l`/`i`) switches between logs and inspect, `j`/`k`,
 `PgUp`/`PgDn`, `g`/`G` scroll, `f` toggles following the log, `q`/`Esc` goes back. Logs stream live
 (last 1000 lines first, 5000 kept) and have terminal escape codes stripped.
 
-Containers, Pods, Images, Volumes and Networks are implemented (list, filter, create, inspect and
-the actions above); Kubernetes is a placeholder. Removing a pod removes its containers too (the prompt says
+All six pages are implemented (list, filter, create, inspect and the actions above). Removing a pod removes its containers too (the prompt says
 so). Removing an image, volume or network is not forced, so one that is still in use is refused
 with a message. Pruning volumes deletes their data, which the prompt says.
 
@@ -91,3 +91,16 @@ The lint policy lives in `[lints]` in `Cargo.toml` and `clippy.toml`:
 - Every lint that is switched off says why in `Cargo.toml`.
 - CI runs the same gate with warnings as errors on Linux and macOS. Windows builds locally and
   joins CI once skie's `main` has the named-pipe transport.
+
+## Kubernetes
+
+The Kubernetes page works through `kubectl`, so every kind of auth your kubeconfig supports works.
+It reads `$KUBECONFIG` (or `~/.kube/config`) when first shown and lists the contexts; **nothing
+contacts a cluster until you press `Enter` on one**, and every call names its context explicitly
+(kubectl's own "current context" is never used or changed). It works with Podman down.
+
+Inside a context: `[` / `]` cycle pods, deployments, services, nodes and namespaces; `Enter` on a
+namespace selects it, on a pod opens its logs, on anything else its description; `i` describes,
+`y` shows YAML, `a` toggles all namespaces, `d` (then `y`) deletes (never nodes, `default` or
+`kube-*`), `+` / `-` scale a deployment, `r` rolling-restarts it, `b` goes back to the contexts.
+Needs `kubectl` on `PATH`.

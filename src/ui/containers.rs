@@ -25,6 +25,7 @@ pub(super) fn render(app: &App, frame: &mut Frame<'_>, area: Rect) {
     let name_width = u16::try_from(name_width).unwrap_or(40);
     let spec = Spec {
         title: "Containers",
+        noun: "containers",
         empty: "No containers yet.",
         header: &["NAME", "IMAGE", "STATE", "STATUS", "PORTS"],
         widths: &[

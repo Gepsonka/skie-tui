@@ -5,6 +5,7 @@ mod detail;
 mod form;
 mod help;
 mod images;
+mod kube;
 mod lists;
 mod table;
 
@@ -63,6 +64,11 @@ fn render_body(app: &App, frame: &mut Frame<'_>, area: Rect) {
         detail::render(open, frame, area);
         return;
     }
+    // Kubernetes does not go through Podman, so it works with the engine down.
+    if app.page() == Page::Kubernetes {
+        kube::render(app, frame, area);
+        return;
+    }
     if *app.connection() != Connection::Running {
         let message = Paragraph::new(app.connection().describe())
             .alignment(Alignment::Center)
@@ -77,12 +83,7 @@ fn render_body(app: &App, frame: &mut Frame<'_>, area: Rect) {
         Page::Pods => lists::pods(app, frame, area),
         Page::Volumes => lists::volumes(app, frame, area),
         Page::Networks => lists::networks(app, frame, area),
-        Page::Kubernetes => {
-            let message = Paragraph::new("Kubernetes is not implemented yet.")
-                .alignment(Alignment::Center)
-                .block(Block::new().borders(Borders::LEFT | Borders::RIGHT | Borders::BOTTOM));
-            frame.render_widget(message, area);
-        }
+        Page::Kubernetes => {}
     }
 }
 
@@ -133,13 +134,23 @@ fn page_help(app: &App) -> &'static str {
         Page::Pods => app.pods().mode(),
         Page::Volumes => app.volumes().mode(),
         Page::Networks => app.networks().mode(),
-        Page::Kubernetes => return " Tab/Shift-Tab or h/l: switch page   1-6: jump   q/Esc: quit ",
+        Page::Kubernetes => app
+            .kube()
+            .session()
+            .map_or_else(|| app.kube().contexts().mode(), |open| open.list().mode()),
     };
     match mode {
         Mode::Filtering => " type to filter   Enter: keep   Esc: clear ",
         Mode::Prompting(_) => " type an image to pull   Enter: pull   Esc: cancel ",
         Mode::ConfirmRemove { .. } => " y: remove   any other key: cancel ",
         Mode::ConfirmPrune => " y: prune   any other key: cancel ",
+        Mode::Browsing if app.page() == Page::Kubernetes => {
+            if app.kube().session().is_some() {
+                " [ ] kind  Enter open  i describe  y yaml  a all namespaces  d delete  +/- scale  r restart  b back  / filter "
+            } else {
+                " j/k move  Enter connect  / filter  R reload kubeconfig  Tab page  q quit "
+            }
+        }
         Mode::Browsing if matches!(app.page(), Page::Volumes | Page::Networks) => {
             " j/k move  Enter inspect  n new  d remove  P prune unused  / filter  q quit "
         }
@@ -179,6 +190,8 @@ mod tests {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use skie_kube::KubeContext;
+    use skie_kube::resources::{Namespace as KubeNamespace, Pod as KubePod};
     use skie_podman::models::{
         Container, Image, Network, Pod, PodContainer, PortMapping, Subnet, Volume,
     };
@@ -186,6 +199,7 @@ mod tests {
     use super::render;
     use crate::app::App;
     use crate::engine::{Connection, Msg, Resource, Snapshot};
+    use crate::kube_worker::{KubeItems, KubeQuery};
     use crate::page::Page;
 
     fn screen(app: &App, width: u16, height: u16) -> String {
@@ -317,15 +331,177 @@ mod tests {
         assert!(text.contains("Remove web?"), "{text}");
     }
 
+    fn kube_context(name: &str, current: bool) -> (KubeContext, bool) {
+        (
+            KubeContext {
+                name: name.to_owned(),
+                cluster: format!("{name}-cluster"),
+                user: format!("{name}-user"),
+                namespace: Some("apps".to_owned()),
+                server: Some(format!("https://{name}.example:6443")),
+            },
+            current,
+        )
+    }
+
     #[test]
-    fn other_pages_are_placeholders() {
-        let mut app = connected(Vec::new());
+    fn the_kubernetes_page_works_with_podman_down_and_lists_contexts() {
+        let mut app = app();
+        app.handle_msg(Msg::State {
+            connection: Connection::NoPodman,
+            snapshot: None,
+        });
         app.handle_key(KeyEvent::new(KeyCode::Char('6'), KeyModifiers::NONE));
-        let text = screen(&app, 100, 10);
         assert!(
-            text.contains("Kubernetes is not implemented yet."),
-            "{text}"
+            screen(&app, 110, 10).contains("Reading the kubeconfig"),
+            "shown while the config is read"
         );
+        let contexts: Vec<KubeContext> = [kube_context("dev", true), kube_context("prod", false)]
+            .into_iter()
+            .map(|(context, _)| context)
+            .collect();
+        app.handle_msg(Msg::KubeConfig {
+            contexts,
+            current: Some("dev".to_owned()),
+            warnings: vec!["bad.yaml: not yaml".to_owned()],
+            kubectl_installed: false,
+        });
+        let text = screen(&app, 140, 12);
+        for expected in [
+            "Kubernetes contexts (2/2)",
+            "dev-cluster",
+            "prod-user",
+            "https://dev.example:6443",
+            "! bad.yaml: not yaml",
+            "kubectl was not found",
+            "*",
+        ] {
+            assert!(text.contains(expected), "{expected} missing from {text}");
+        }
+        assert!(
+            !text.contains("Podman is not installed"),
+            "Podman's state does not matter here: {text}"
+        );
+    }
+
+    #[test]
+    fn a_connected_context_shows_its_pods_under_a_kind_strip() {
+        let mut app = app();
+        app.handle_key(KeyEvent::new(KeyCode::Char('6'), KeyModifiers::NONE));
+        app.handle_msg(Msg::KubeConfig {
+            contexts: vec![kube_context("dev", true).0],
+            current: None,
+            warnings: Vec::new(),
+            kubectl_installed: true,
+        });
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(
+            screen(&app, 140, 10).contains("Loading"),
+            "waits for the cluster"
+        );
+        app.handle_msg(Msg::KubeNamespaces {
+            context: "dev".to_owned(),
+            result: Ok(vec![KubeNamespace {
+                name: "apps".to_owned(),
+                status: "Active".to_owned(),
+            }]),
+        });
+        let query = KubeQuery {
+            context: "dev".to_owned(),
+            namespace: Some("apps".to_owned()),
+            kind: skie_kube::ResourceKind::Pod,
+        };
+        app.handle_msg(Msg::KubeItems {
+            query,
+            result: Ok(KubeItems::Pods(vec![KubePod {
+                name: "web-1".to_owned(),
+                namespace: "apps".to_owned(),
+                status: "CrashLoopBackOff".to_owned(),
+                health: skie_kube::resources::Health::Bad,
+                ready: "0/1".to_owned(),
+                restarts: 7,
+                node: "n1".to_owned(),
+                created: String::new(),
+            }])),
+        });
+        let text = screen(&app, 140, 12);
+        for expected in [
+            "dev · apps · [Pods] Deployments Services Nodes Namespaces",
+            "web-1",
+            "CrashLoopBackOff",
+            "0/1",
+            "7",
+        ] {
+            assert!(text.contains(expected), "{expected} missing from {text}");
+        }
+    }
+
+    #[test]
+    fn an_unreachable_cluster_says_why_and_how_to_leave() {
+        let mut app = app();
+        app.handle_key(KeyEvent::new(KeyCode::Char('6'), KeyModifiers::NONE));
+        app.handle_msg(Msg::KubeConfig {
+            contexts: vec![kube_context("dev", true).0],
+            current: None,
+            warnings: Vec::new(),
+            kubectl_installed: true,
+        });
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        app.handle_msg(Msg::KubeNamespaces {
+            context: "dev".to_owned(),
+            result: Err("connection refused".to_owned()),
+        });
+        let text = screen(&app, 120, 10);
+        assert!(text.contains("connection refused"), "{text}");
+        assert!(text.contains("b: back to the contexts"), "{text}");
+    }
+
+    #[test]
+    fn kubernetes_text_views_open_in_the_viewer_with_their_own_tab_label() {
+        let mut app = app();
+        app.handle_key(KeyEvent::new(KeyCode::Char('6'), KeyModifiers::NONE));
+        app.handle_msg(Msg::KubeConfig {
+            contexts: vec![kube_context("dev", true).0],
+            current: None,
+            warnings: Vec::new(),
+            kubectl_installed: true,
+        });
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        app.handle_msg(Msg::KubeNamespaces {
+            context: "dev".to_owned(),
+            result: Ok(vec![KubeNamespace {
+                name: "apps".to_owned(),
+                status: "Active".to_owned(),
+            }]),
+        });
+        let query = KubeQuery {
+            context: "dev".to_owned(),
+            namespace: Some("apps".to_owned()),
+            kind: skie_kube::ResourceKind::Pod,
+        };
+        app.handle_msg(Msg::KubeItems {
+            query,
+            result: Ok(KubeItems::Pods(vec![KubePod {
+                name: "web-1".to_owned(),
+                namespace: "apps".to_owned(),
+                status: "Running".to_owned(),
+                health: skie_kube::resources::Health::Ok,
+                ready: "1/1".to_owned(),
+                restarts: 0,
+                node: "n1".to_owned(),
+                created: String::new(),
+            }])),
+        });
+        app.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
+        app.handle_msg(Msg::Inspect {
+            resource: Resource::Kube,
+            id: "yaml:dev/apps/web-1".to_owned(),
+            result: Ok("kind: Pod\nmetadata:\n  name: web-1".to_owned()),
+        });
+        let text = screen(&app, 120, 12);
+        assert!(text.contains("[YAML]"), "{text}");
+        assert!(text.contains("kind: Pod"), "{text}");
+        assert!(!text.contains("[Inspect]"), "{text}");
     }
 
     #[test]

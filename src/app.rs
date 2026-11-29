@@ -12,6 +12,7 @@ use crate::event::AppEvent;
 use crate::form::{Form, FormKey};
 use crate::forms::{self, FormKind};
 use crate::images::ImagesView;
+use crate::kube::KubeState;
 use crate::list::{ListState, Mode, PageKey};
 use crate::page::Page;
 use crate::ui;
@@ -45,6 +46,7 @@ pub struct App {
     pods: ListState,
     volumes: ListState,
     networks: ListState,
+    kube: KubeState,
     notice: Option<Notice>,
     /// The open container detail view, which covers the page while it exists.
     detail: Option<Detail>,
@@ -70,6 +72,7 @@ impl App {
             pods: ListState::default(),
             volumes: ListState::default(),
             networks: ListState::default(),
+            kube: KubeState::default(),
             notice: None,
             detail: None,
             form: None,
@@ -139,6 +142,11 @@ impl App {
         &self.networks
     }
 
+    /// The Kubernetes page state.
+    pub const fn kube(&self) -> &KubeState {
+        &self.kube
+    }
+
     /// The latest notice, until the next key press.
     pub const fn notice(&self) -> Option<&Notice> {
         self.notice.as_ref()
@@ -187,6 +195,20 @@ impl App {
                     is_error: true,
                 });
             }
+            Msg::KubeConfig {
+                contexts,
+                current,
+                warnings,
+                kubectl_installed,
+            } => self
+                .kube
+                .apply_config(contexts, current, warnings, kubectl_installed),
+            Msg::KubeNamespaces { context, result } => {
+                if let Some(command) = self.kube.apply_namespaces(&context, result) {
+                    self.send(command);
+                }
+            }
+            Msg::KubeItems { query, result } => self.kube.apply_items(&query, result),
             Msg::Inspect {
                 resource,
                 id,
@@ -234,6 +256,15 @@ impl App {
             });
         }
         self.send(Command::Inspect { resource, id });
+    }
+
+    /// Open a viewer for text that `command` fetches (Kubernetes YAML, describe or logs).
+    fn open_text(&mut self, id: String, name: String, label: &'static str, command: Command) {
+        let session = self.next_session;
+        self.next_session = self.next_session.saturating_add(1);
+        self.detail =
+            Some(Detail::new(Resource::Kube, id, name, Tab::Inspect, session).with_label(label));
+        self.send(command);
     }
 
     fn open_form(&mut self, kind: FormKind) {
@@ -325,6 +356,15 @@ impl App {
                 self.open_form(kind);
                 return;
             }
+            PageKey::Text {
+                id,
+                name,
+                label,
+                command,
+            } => {
+                self.open_text(id, name, label, command);
+                return;
+            }
             PageKey::Open { resource, id, name } => {
                 self.open_detail(resource, id, name, Tab::Inspect);
                 return;
@@ -335,14 +375,17 @@ impl App {
     }
 
     /// Whether the current page is collecting text, in which `?` is a character like any other.
-    const fn typing(&self) -> bool {
+    fn typing(&self) -> bool {
         let mode = match self.page {
             Page::Containers => self.containers.mode(),
             Page::Images => self.images.mode(),
             Page::Pods => self.pods.mode(),
             Page::Volumes => self.volumes.mode(),
             Page::Networks => self.networks.mode(),
-            Page::Kubernetes => return false,
+            Page::Kubernetes => self
+                .kube
+                .session()
+                .map_or_else(|| self.kube.contexts().mode(), |open| open.list().mode()),
         };
         matches!(mode, Mode::Filtering | Mode::Prompting(_))
     }
@@ -355,7 +398,18 @@ impl App {
             Page::Pods => pods::handle_key(&mut self.pods, key, &snapshot.pods),
             Page::Volumes => volumes::handle_key(&mut self.volumes, key, &snapshot.volumes),
             Page::Networks => networks::handle_key(&mut self.networks, key, &snapshot.networks),
-            Page::Containers | Page::Kubernetes => PageKey::Ignored,
+            Page::Kubernetes => self.kube.handle_key(key),
+            Page::Containers => PageKey::Ignored,
+        }
+    }
+
+    /// Switch pages. The Kubernetes page reads the kubeconfig the first time it is shown.
+    fn show_page(&mut self, page: Page) {
+        self.page = page;
+        if page == Page::Kubernetes
+            && let Some(command) = self.kube.on_show()
+        {
+            self.send(command);
         }
     }
 
@@ -363,14 +417,14 @@ impl App {
         match (key.code, key.modifiers) {
             (KeyCode::Char('q') | KeyCode::Esc, _) => self.should_quit = true,
             (KeyCode::BackTab | KeyCode::Left | KeyCode::Char('h'), _) => {
-                self.page = self.page.previous();
+                self.show_page(self.page.previous());
             }
             (KeyCode::Tab | KeyCode::Right | KeyCode::Char('l'), _) => {
-                self.page = self.page.next();
+                self.show_page(self.page.next());
             }
             (KeyCode::Char(digit), KeyModifiers::NONE) => {
                 if let Some(page) = digit.to_digit(10).and_then(Page::from_number) {
-                    self.page = page;
+                    self.show_page(page);
                 }
             }
             _ => {}

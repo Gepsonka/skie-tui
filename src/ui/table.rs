@@ -13,6 +13,8 @@ use crate::list::{ListState, Mode, Row as ListRow};
 pub(super) struct Spec<'a, T> {
     /// The page name in the border title (`Pods`).
     pub title: &'a str,
+    /// What the rows are, lowercase and plural, for "No pods match the filter."
+    pub noun: &'a str,
     /// Shown when there are no rows at all.
     pub empty: &'a str,
     /// Column headings.
@@ -79,7 +81,7 @@ pub(super) fn render<T>(frame: &mut Frame<'_>, area: Rect, spec: &Spec<'_, T>, d
         let text = if data.total == 0 {
             spec.empty.to_owned()
         } else {
-            format!("No {} match the filter.", spec.title.to_lowercase())
+            format!("No {} match the filter.", spec.noun)
         };
         frame.render_widget(
             Paragraph::new(text)

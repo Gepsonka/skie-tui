@@ -78,6 +78,8 @@ pub enum DetailKey {
 #[derive(Debug)]
 pub struct Detail {
     resource: Resource,
+    /// What the inspect tab is called.
+    inspect_label: &'static str,
     id: String,
     name: String,
     tab: Tab,
@@ -106,6 +108,7 @@ impl Detail {
         };
         Self {
             resource,
+            inspect_label: "Inspect",
             id,
             name,
             tab,
@@ -118,6 +121,18 @@ impl Detail {
             inspect_top: 0,
             viewport: Cell::new(DEFAULT_VIEWPORT),
         }
+    }
+
+    /// The same view with its single text tab called `label` (for example `YAML`).
+    #[must_use]
+    pub const fn with_label(mut self, label: &'static str) -> Self {
+        self.inspect_label = label;
+        self
+    }
+
+    /// What the inspect tab is called.
+    pub const fn inspect_label(&self) -> &'static str {
+        self.inspect_label
     }
 
     /// What kind of resource this view is about.

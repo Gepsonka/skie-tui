@@ -69,7 +69,22 @@ const NETWORKS: &[Entry] = &[
     entry("P, then y", "remove all unused networks"),
 ];
 
-const KUBERNETES: &[Entry] = &[];
+const KUBERNETES: &[Entry] = &[
+    entry(
+        "Enter",
+        "connect to a context; open a namespace, pod logs or an object",
+    ),
+    entry(
+        "[ / ]",
+        "previous / next kind (pods, deployments, services, nodes, namespaces)",
+    ),
+    entry("a", "all namespaces on / off"),
+    entry("i / y", "describe / YAML"),
+    entry("d, then y", "delete (not nodes, `default` or `kube-*`)"),
+    entry("+ / -", "scale a deployment by one"),
+    entry("r", "rolling-restart a deployment"),
+    entry("b, Backspace", "back to the contexts"),
+];
 
 /// Keys in a detail (logs / inspect) view.
 pub const DETAIL: &[Entry] = &[
@@ -101,20 +116,13 @@ pub const fn page_keys(page: Page) -> &'static [Entry] {
     }
 }
 
-/// Whether `page` is a list page, so the shared list keys apply.
-pub const fn is_list(page: Page) -> bool {
-    !matches!(page, Page::Kubernetes)
-}
-
 /// Every section of the reference for `page`, in display order: heading and entries.
 pub fn sections(page: Page) -> Vec<(String, &'static [Entry])> {
     let mut out = Vec::new();
     if !page_keys(page).is_empty() {
         out.push((page.title().to_owned(), page_keys(page)));
     }
-    if is_list(page) {
-        out.push(("Lists".to_owned(), LIST));
-    }
+    out.push(("Lists".to_owned(), LIST));
     out.push(("Everywhere".to_owned(), GLOBAL));
     out.push(("Detail views".to_owned(), DETAIL));
     out.push(("Forms".to_owned(), FORM));

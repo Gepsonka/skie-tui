@@ -2,6 +2,8 @@
 //!
 //! Pure like [`crate::containers`]: key presses and an image list in, [`Command`]s out.
 
+use std::borrow::Cow;
+
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use skie_podman::models::Image;
 
@@ -10,8 +12,8 @@ use crate::forms::FormKind;
 use crate::list::{ListKey, ListState, Mode, PageKey as KeyResult, Row};
 
 impl Row for Image {
-    fn id(&self) -> &str {
-        &self.id
+    fn id(&self) -> Cow<'_, str> {
+        Cow::Borrowed(&self.id)
     }
 
     fn label(&self) -> String {

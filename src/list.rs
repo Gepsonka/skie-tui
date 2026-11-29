@@ -4,6 +4,8 @@
 //! filtering, a remove confirmation and a one-line text prompt. Everything here is pure, so it is
 //! tested without a terminal or an engine.
 
+use std::borrow::Cow;
+
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::engine::{Command, Resource};
@@ -11,8 +13,9 @@ use crate::forms::FormKind;
 
 /// What a list page needs to know about one of its rows.
 pub trait Row {
-    /// A stable identity; the selection follows it across refreshes.
-    fn id(&self) -> &str;
+    /// A stable identity; the selection follows it across refreshes. Owned when it is built from
+    /// several fields (`namespace/name`).
+    fn id(&self) -> Cow<'_, str>;
     /// The name shown in prompts and used to sort the rows.
     fn label(&self) -> String;
     /// Whether the row matches the filter. `needle` is lowercase and never empty.
@@ -71,6 +74,17 @@ pub enum PageKey {
     Handled,
     /// Consumed, and the engine should do something.
     Command(Command),
+    /// Consumed; show some text fetched by `command` (YAML, describe, logs) in a viewer.
+    Text {
+        /// Identifies the answer; the viewer and the reply share it.
+        id: String,
+        /// What the viewer is titled.
+        name: String,
+        /// The viewer's tab label.
+        label: &'static str,
+        /// The request that fetches the text.
+        command: Command,
+    },
     /// Consumed; open a form.
     Form(FormKind),
     /// Consumed; show the detail view of a resource.
@@ -147,7 +161,7 @@ impl ListState {
         let by_id = self
             .selected_id
             .as_ref()
-            .and_then(|id| rows.iter().position(|row| row.id() == id));
+            .and_then(|id| rows.iter().position(|row| row.id() == id.as_str()));
         Some(by_id.unwrap_or_else(|| self.fallback.min(last)))
     }
 
@@ -162,7 +176,7 @@ impl ListState {
     pub fn ask_remove<T: Row>(&mut self, all: &[T]) {
         if let Some(row) = self.selected(all) {
             self.mode = Mode::ConfirmRemove {
-                id: row.id().to_owned(),
+                id: row.id().into_owned(),
                 name: row.label(),
             };
         }
@@ -184,7 +198,7 @@ impl ListState {
         };
         let index = index.min(last);
         self.fallback = index;
-        self.selected_id = rows.get(index).map(|row| row.id().to_owned());
+        self.selected_id = rows.get(index).map(|row| row.id().into_owned());
     }
 
     fn move_by<T: Row>(&mut self, all: &[T], down: bool) {
@@ -288,6 +302,8 @@ impl ListState {
 
 #[cfg(test)]
 mod tests {
+    use std::borrow::Cow;
+
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
     use super::{ListKey, ListState, Mode, Row};
@@ -297,8 +313,8 @@ mod tests {
     const NONE: &[Item] = &[];
 
     impl Row for Item {
-        fn id(&self) -> &str {
-            self.0
+        fn id(&self) -> Cow<'_, str> {
+            Cow::Borrowed(self.0)
         }
         fn label(&self) -> String {
             self.0.to_owned()

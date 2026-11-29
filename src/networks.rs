@@ -1,5 +1,7 @@
 //! The Networks page: the shared list behaviour plus removing networks.
 
+use std::borrow::Cow;
+
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use skie_podman::models::Network;
 
@@ -8,12 +10,8 @@ use crate::forms::FormKind;
 use crate::list::{ListState, PageKey, Row, dispatch};
 
 impl Row for Network {
-    #[expect(
-        clippy::misnamed_getters,
-        reason = "the name, not the generated id, is what users and removal go by"
-    )]
-    fn id(&self) -> &str {
-        &self.name
+    fn id(&self) -> Cow<'_, str> {
+        Cow::Borrowed(&self.name)
     }
 
     fn label(&self) -> String {

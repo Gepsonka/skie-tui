@@ -18,6 +18,7 @@ pub(super) fn render(app: &App, frame: &mut Frame<'_>, area: Rect) {
     let now = now_unix();
     let spec = Spec {
         title: "Images",
+        noun: "images",
         empty: "No images yet. Press p to pull one.",
         header: &[
             "REPOSITORY",

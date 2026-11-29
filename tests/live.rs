@@ -14,6 +14,7 @@ mod engine {
     use skie_tui::engine::{
         Command as EngineCommand, Connection, ContainerAction, Engine, Msg, Resource, Snapshot,
     };
+    use skie_tui::kube_worker::KubeCommand;
 
     const WAIT: Duration = Duration::from_secs(60);
 
@@ -79,7 +80,11 @@ mod engine {
                     assert_eq!(error, None, "the stream ended cleanly");
                     got_logs_or_end = true;
                 }
-                Msg::State { .. } | Msg::Done(_) => {}
+                Msg::State { .. }
+                | Msg::Done(_)
+                | Msg::KubeConfig { .. }
+                | Msg::KubeNamespaces { .. }
+                | Msg::KubeItems { .. } => {}
             }
         }
 
@@ -314,6 +319,35 @@ mod engine {
             Ok(format!("Removed network {network}")),
             "network removed"
         );
+    }
+
+    /// Reading the kubeconfig contacts no cluster, so this works wherever it runs, with or
+    /// without Kubernetes, kubectl or a Podman engine.
+    #[test]
+    #[ignore = "reads the real kubeconfig of whoever runs it"]
+    fn reads_the_kubeconfig_without_contacting_a_cluster() {
+        let (reports, inbox) = mpsc::channel();
+        let engine = Engine::spawn(None, reports, |msg| msg);
+        engine
+            .commands()
+            .send(EngineCommand::Kube(KubeCommand::LoadConfig))
+            .expect("the worker is alive");
+        loop {
+            let msg = inbox.recv_timeout(WAIT).expect("the kubeconfig is read");
+            if let Msg::KubeConfig {
+                contexts, current, ..
+            } = msg
+            {
+                if let Some(current) = current {
+                    assert!(
+                        contexts.iter().any(|context| context.name == current)
+                            || contexts.is_empty(),
+                        "the current context is one of the contexts"
+                    );
+                }
+                return;
+            }
+        }
     }
 
     #[test]

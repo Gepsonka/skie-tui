@@ -3,6 +3,8 @@
 //! Everything here is pure: it maps key presses and a container list to [`Command`]s, so it is
 //! tested without a terminal or an engine.
 
+use std::borrow::Cow;
+
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use skie_podman::models::{Container, ContainerState, PortMapping};
 
@@ -12,8 +14,8 @@ use crate::forms::FormKind;
 use crate::list::{ListKey, ListState, Mode, Row};
 
 impl Row for Container {
-    fn id(&self) -> &str {
-        &self.id
+    fn id(&self) -> Cow<'_, str> {
+        Cow::Borrowed(&self.id)
     }
 
     fn label(&self) -> String {
