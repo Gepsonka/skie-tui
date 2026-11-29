@@ -1,11 +1,18 @@
 //! Terminal UI for Skie, a Podman and Kubernetes manager.
 //!
-//! The crate is split so that everything except terminal setup is testable without a TTY:
+//! The crate is split so that everything except terminal setup is testable without a TTY or a
+//! running engine:
 //!
-//! - [`app`] owns the state and reacts to key events.
+//! - [`engine`] talks to Podman on background threads and reports back with messages.
+//! - [`app`] owns the state and reacts to key presses and engine messages.
+//! - [`containers`] holds the Containers page's selection, filter and prompts.
 //! - [`ui`] turns that state into widgets; it never mutates anything.
+//! - [`event`] merges terminal input and engine reports into one stream.
 //! - [`page`] lists the top-level pages the tab bar switches between.
 
 pub mod app;
+pub mod containers;
+pub mod engine;
+pub mod event;
 pub mod page;
 pub mod ui;

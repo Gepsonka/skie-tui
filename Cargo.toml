@@ -13,6 +13,10 @@ publish = false
 [dependencies]
 color-eyre = "0.6"
 ratatui = "0.30"
+# The engine client is shared with the GUI. A sibling checkout keeps both in lockstep (and
+# carries the Windows named-pipe transport that is not on skie's main yet); CI checks it out
+# next to this repo.
+skie-podman = { path = "../skie/crates/skie-podman" }
 
 # ---- Lints -----------------------------------------------------------------------------------
 # CI (and `cargo lint`) runs clippy with `-D warnings`, so every `warn` below is a hard failure

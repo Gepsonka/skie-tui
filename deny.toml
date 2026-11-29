@@ -29,6 +29,8 @@ allow = [
 # Two versions of a crate come from upstream (ratatui/crossterm) more often than not; warn only.
 multiple-versions = "warn"
 wildcards = "deny"
+# `skie-podman` is a path dependency without a version.
+allow-wildcard-paths = true
 
 [sources]
 unknown-registry = "deny"
