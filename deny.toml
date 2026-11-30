@@ -7,6 +7,12 @@ all-features = true
 # Fail on any RUSTSEC advisory (vulnerabilities, unmaintained and unsound crates alike).
 unmaintained = "all"
 yanked = "deny"
+ignore = [
+  # An unmaintained notice, not a vulnerability. It arrives via skie-kube -> serde_yaml_ng,
+  # which only parses the user's own kubeconfig. Remove this entry once skie-kube moves to a
+  # maintained YAML crate.
+  { id = "RUSTSEC-2024-0449", reason = "unmaintained, not vulnerable; transitive via skie-kube's serde_yaml_ng, parsing the user's own kubeconfig" },
+]
 
 [licenses]
 # The crate itself is unpublished and has no license yet; only dependencies are checked.
