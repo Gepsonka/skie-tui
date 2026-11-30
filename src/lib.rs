@@ -10,6 +10,7 @@
 //!   [`images`], [`pods`], [`volumes`] and [`networks`] add each page's rows and actions.
 //! - [`fmt`] formats sizes and ages for display.
 //! - [`kube`] is the Kubernetes page's state and [`kube_worker`] the thread that runs `kubectl`.
+//! - [`machines`] is the Podman machines page.
 //! - [`help`] is the key reference behind `?`.
 //! - [`form`] is the generic form state and [`forms`] the concrete create/run forms.
 //! - [`detail`] holds a container's log and inspect views.
@@ -30,6 +31,7 @@ pub mod images;
 pub mod kube;
 pub mod kube_worker;
 pub mod list;
+pub mod machines;
 pub mod networks;
 pub mod page;
 pub mod pods;

@@ -18,7 +18,7 @@ const fn entry(keys: &'static str, what: &'static str) -> Entry {
 /// Keys that work on every page.
 pub const GLOBAL: &[Entry] = &[
     entry("Tab / Shift-Tab, h / l", "next / previous page"),
-    entry("1 - 6", "jump to a page"),
+    entry("1 - 7", "jump to a page"),
     entry("?", "this help"),
     entry(
         "q, Esc, Ctrl-C",
@@ -69,6 +69,13 @@ const NETWORKS: &[Entry] = &[
     entry("P, then y", "remove all unused networks"),
 ];
 
+const MACHINES: &[Entry] = &[
+    entry("s / x", "start / stop the machine"),
+    entry("n", "create a machine"),
+    entry("d, then y", "delete the machine and its disk"),
+    entry("R, F5", "list the machines again"),
+];
+
 const KUBERNETES: &[Entry] = &[
     entry(
         "Enter",
@@ -113,6 +120,7 @@ pub const fn page_keys(page: Page) -> &'static [Entry] {
         Page::Volumes => VOLUMES,
         Page::Networks => NETWORKS,
         Page::Kubernetes => KUBERNETES,
+        Page::Machines => MACHINES,
     }
 }
 

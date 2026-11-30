@@ -24,9 +24,9 @@ native Linux sockets).
 | Key                              | Action                                  |
 | -------------------------------- | --------------------------------------- |
 | `Tab`/`Shift-Tab`, `h`/`l`       | Switch page                             |
-| `1`-`6`                          | Jump to a page                          |
+| `1`-`7`                          | Jump to a page                          |
 | `j`/`k`, arrows, `g`/`G`         | Move in a list                          |
-| `s` / `x` / `r`                  | Start / stop / restart a container (`r`: not pods) |
+| `s` / `x` / `r`                  | Start / stop / restart a container (`r`: not pods); start / stop a pod or machine |
 | `d`, then `y`                    | Remove the selected row (asks first)    |
 | `Enter`/`o`, `i`                 | Open a container's logs / inspect; inspect a pod, volume or network |
 | `n`                              | New: run a container, create a pod, volume or network |
@@ -42,7 +42,7 @@ In a container's detail view: `Tab` (or `l`/`i`) switches between logs and inspe
 `PgUp`/`PgDn`, `g`/`G` scroll, `f` toggles following the log, `q`/`Esc` goes back. Logs stream live
 (last 1000 lines first, 5000 kept) and have terminal escape codes stripped.
 
-All six pages are implemented (list, filter, create, inspect and the actions above). Removing a pod removes its containers too (the prompt says
+All seven pages are implemented (list, filter, create, inspect and the actions above). Removing a pod removes its containers too (the prompt says
 so). Removing an image, volume or network is not forced, so one that is still in use is refused
 with a message. Pruning volumes deletes their data, which the prompt says.
 
@@ -104,3 +104,12 @@ namespace selects it, on a pod opens its logs, on anything else its description;
 `y` shows YAML, `a` toggles all namespaces, `d` (then `y`) deletes (never nodes, `default` or
 `kube-*`), `+` / `-` scale a deployment, `r` rolling-restarts it, `b` goes back to the contexts.
 Needs `kubectl` on `PATH`.
+
+## Machines
+
+On macOS and Windows Podman runs in a VM. The Machines page (`7`) lists them with their state and
+size, and `s` / `x` start and stop one, `n` creates one (CPU, memory and disk are checked before
+anything runs) and `d` deletes one with its disk. Machines are managed with `podman machine`, not
+the API, so the page works exactly when you need it: with Podman down. When the VM is stopped the
+status line says so and points here. Each operation runs on its own thread and the engine
+connection is retried when it finishes, so the other pages come back by themselves.

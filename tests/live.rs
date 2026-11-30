@@ -12,7 +12,8 @@ mod engine {
 
     use skie_podman::{NetworkSpec, RunSpec, VolumeSpec};
     use skie_tui::engine::{
-        Command as EngineCommand, Connection, ContainerAction, Engine, Msg, Resource, Snapshot,
+        Command as EngineCommand, Connection, ContainerAction, Engine, MachineCommand, Msg,
+        Resource, Snapshot,
     };
     use skie_tui::kube_worker::KubeCommand;
 
@@ -84,7 +85,8 @@ mod engine {
                 | Msg::Done(_)
                 | Msg::KubeConfig { .. }
                 | Msg::KubeNamespaces { .. }
-                | Msg::KubeItems { .. } => {}
+                | Msg::KubeItems { .. }
+                | Msg::Machines(_) => {}
             }
         }
 
@@ -343,6 +345,33 @@ mod engine {
                         contexts.iter().any(|context| context.name == current)
                             || contexts.is_empty(),
                         "the current context is one of the contexts"
+                    );
+                }
+                return;
+            }
+        }
+    }
+
+    /// Lists the machines (read-only; the machines themselves are never started or stopped).
+    #[test]
+    #[ignore = "needs podman on PATH"]
+    fn lists_podman_machines_by_clean_names() {
+        let (reports, inbox) = mpsc::channel();
+        let engine = Engine::spawn(None, reports, |msg| msg);
+        engine
+            .commands()
+            .send(EngineCommand::Machine(MachineCommand::List))
+            .expect("the worker is alive");
+        loop {
+            let msg = inbox.recv_timeout(WAIT).expect("the machines are listed");
+            if let Msg::Machines(result) = msg {
+                // Hosts without machines (native Linux) answer with an error, which is fine.
+                for machine in result.unwrap_or_default() {
+                    assert!(!machine.name.is_empty(), "a machine has a name");
+                    assert!(
+                        !machine.name.ends_with('*'),
+                        "{}: the default marker is not part of the name",
+                        machine.name
                     );
                 }
                 return;

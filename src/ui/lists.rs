@@ -1,15 +1,17 @@
 //! The Pods, Volumes and Networks pages: plain tables over the shared list state.
 
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Rect};
+use ratatui::layout::{Alignment, Constraint, Rect};
 use ratatui::style::{Color, Style};
-use ratatui::widgets::Cell;
+use ratatui::widgets::{Block, Cell, Paragraph, Wrap};
+use skie_podman::machine::{Machine, machines_supported};
 use skie_podman::models::{Network, Pod, Volume, parse_rfc3339};
 
 use super::images::now_unix;
 use super::table::{self, Spec};
 use crate::app::App;
-use crate::fmt::format_age;
+use crate::fmt::{format_age, format_size};
+use crate::machines::state_label;
 use crate::networks::{format_flags, format_subnets};
 use crate::pods::is_running;
 
@@ -111,4 +113,72 @@ pub(super) fn networks(app: &App, frame: &mut Frame<'_>, area: Rect) {
         prompt: "",
     };
     table::render_list(frame, area, &spec, app.networks(), &app.snapshot().networks);
+}
+
+pub(super) fn machines(app: &App, frame: &mut Frame<'_>, area: Rect) {
+    let state = app.machines();
+    let mut message = |text: String, color: Color| {
+        frame.render_widget(
+            Paragraph::new(text)
+                .style(Style::new().fg(color))
+                .alignment(Alignment::Center)
+                .wrap(Wrap { trim: true })
+                .block(Block::bordered().title(" Machines ")),
+            area,
+        );
+    };
+    match state.machines() {
+        None => message("Listing the Podman machines…".to_owned(), Color::Reset),
+        Some(Err(error)) if !machines_supported() => message(
+            format!("Podman runs natively on this system, so it has no machines. ({error})"),
+            Color::Reset,
+        ),
+        Some(Err(error)) => message(
+            format!("{error}\n\nn: create a machine   R: try again"),
+            Color::Red,
+        ),
+        Some(Ok(machines)) => {
+            let spec = Spec {
+                title: "Machines",
+                noun: "machines",
+                empty: "No Podman machines yet. Press n to create one.",
+                header: &["", "NAME", "VM TYPE", "STATE", "CPUS", "MEMORY", "DISK"],
+                widths: &[
+                    Constraint::Length(2),
+                    Constraint::Fill(2),
+                    Constraint::Length(10),
+                    Constraint::Length(10),
+                    Constraint::Length(6),
+                    Constraint::Length(10),
+                    Constraint::Length(10),
+                ],
+                cells: &|machine: &Machine| {
+                    let style = if machine.running {
+                        Style::new().fg(Color::Green)
+                    } else if machine.starting {
+                        Style::new().fg(Color::Yellow)
+                    } else {
+                        Style::new().fg(Color::DarkGray)
+                    };
+                    vec![
+                        Cell::from(if machine.default { "*" } else { "" }),
+                        Cell::from(machine.name.clone()),
+                        Cell::from(machine.vm_type.clone()),
+                        Cell::from(state_label(machine)).style(style),
+                        Cell::from(machine.cpus.to_string()),
+                        Cell::from(format_size(
+                            i64::try_from(machine.memory).unwrap_or(i64::MAX),
+                        )),
+                        Cell::from(format_size(
+                            i64::try_from(machine.disk_size).unwrap_or(i64::MAX),
+                        )),
+                    ]
+                },
+                confirm: &|name| format!("Delete machine {name} and its disk? (y/N)"),
+                prune: "",
+                prompt: "",
+            };
+            table::render_list(frame, area, &spec, state.list(), machines);
+        }
+    }
 }

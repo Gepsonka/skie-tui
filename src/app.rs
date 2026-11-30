@@ -14,6 +14,7 @@ use crate::forms::{self, FormKind};
 use crate::images::ImagesView;
 use crate::kube::KubeState;
 use crate::list::{ListState, Mode, PageKey};
+use crate::machines::MachinesState;
 use crate::page::Page;
 use crate::ui;
 use crate::{networks, pods, volumes};
@@ -47,6 +48,7 @@ pub struct App {
     volumes: ListState,
     networks: ListState,
     kube: KubeState,
+    machines: MachinesState,
     notice: Option<Notice>,
     /// The open container detail view, which covers the page while it exists.
     detail: Option<Detail>,
@@ -73,6 +75,7 @@ impl App {
             volumes: ListState::default(),
             networks: ListState::default(),
             kube: KubeState::default(),
+            machines: MachinesState::default(),
             notice: None,
             detail: None,
             form: None,
@@ -142,6 +145,11 @@ impl App {
         &self.networks
     }
 
+    /// The Machines page state.
+    pub const fn machines(&self) -> &MachinesState {
+        &self.machines
+    }
+
     /// The Kubernetes page state.
     pub const fn kube(&self) -> &KubeState {
         &self.kube
@@ -195,6 +203,7 @@ impl App {
                     is_error: true,
                 });
             }
+            Msg::Machines(result) => self.machines.apply(result),
             Msg::KubeConfig {
                 contexts,
                 current,
@@ -386,6 +395,7 @@ impl App {
                 .kube
                 .session()
                 .map_or_else(|| self.kube.contexts().mode(), |open| open.list().mode()),
+            Page::Machines => self.machines.list().mode(),
         };
         matches!(mode, Mode::Filtering | Mode::Prompting(_))
     }
@@ -399,6 +409,7 @@ impl App {
             Page::Volumes => volumes::handle_key(&mut self.volumes, key, &snapshot.volumes),
             Page::Networks => networks::handle_key(&mut self.networks, key, &snapshot.networks),
             Page::Kubernetes => self.kube.handle_key(key),
+            Page::Machines => self.machines.handle_key(key),
             Page::Containers => PageKey::Ignored,
         }
     }
@@ -410,6 +421,9 @@ impl App {
             && let Some(command) = self.kube.on_show()
         {
             self.send(command);
+        }
+        if page == Page::Machines {
+            self.send(MachinesState::on_show());
         }
     }
 
@@ -505,7 +519,7 @@ mod tests {
         app.handle_key(press(KeyCode::BackTab));
         assert_eq!(app.page(), Page::Containers, "backtab goes left");
         app.handle_key(press(KeyCode::Char('h')));
-        assert_eq!(app.page(), Page::Kubernetes, "h wraps to the last page");
+        assert_eq!(app.page(), Page::Machines, "h wraps to the last page");
     }
 
     #[test]
@@ -1040,6 +1054,51 @@ mod tests {
         app.handle_key(press(KeyCode::Char('?')));
         app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
         assert!(app.should_quit(), "ctrl-c always quits");
+    }
+
+    #[test]
+    fn showing_the_machines_page_lists_machines_and_its_answers_are_kept() {
+        let (mut app, inbox) = app();
+        app.handle_key(press(KeyCode::Char('7')));
+        assert_eq!(app.page(), Page::Machines, "7 is the Machines tab");
+        assert_eq!(
+            inbox.try_recv(),
+            Ok(Command::Machine(crate::engine::MachineCommand::List)),
+            "listing is requested when the page is shown"
+        );
+        assert!(app.machines().machines().is_none(), "nothing yet");
+        app.handle_msg(Msg::Machines(Ok(vec![skie_podman::machine::Machine {
+            name: "dev".to_owned(),
+            ..skie_podman::machine::Machine::default()
+        }])));
+        assert!(
+            matches!(app.machines().machines(), Some(Ok(found)) if found.len() == 1),
+            "kept"
+        );
+        app.handle_key(press(KeyCode::Char('s')));
+        assert_eq!(
+            inbox.try_recv(),
+            Ok(Command::Machine(crate::engine::MachineCommand::Start {
+                name: "dev".to_owned()
+            })),
+            "s starts the stopped machine"
+        );
+    }
+
+    #[test]
+    fn the_machines_page_works_while_the_engine_is_down() {
+        let (mut app, _inbox) = app();
+        app.handle_msg(Msg::State {
+            connection: Connection::MachineStopped("dev".to_owned()),
+            snapshot: None,
+        });
+        app.handle_key(press(KeyCode::Char('7')));
+        app.handle_key(press(KeyCode::Char('n')));
+        assert_eq!(
+            app.form().map(Form::title),
+            Some("Create a Podman machine"),
+            "creating a machine needs no engine"
+        );
     }
 
     #[test]

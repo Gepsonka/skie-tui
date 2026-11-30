@@ -21,6 +21,7 @@ use crate::kube_worker::{self, KubeCommand, KubeItems, KubeQuery};
 use skie_kube::KubeContext;
 use skie_kube::resources::Namespace;
 use skie_podman::events::{self, Update};
+use skie_podman::machine::{Machine, MachineSpec};
 use skie_podman::models::{Container, Image, Info, Network, Pod, Volume};
 use skie_podman::{CancelHandle, Client, LogOptions, LogStream, machine};
 use skie_podman::{NetworkSpec, PodSpec, PrunedNetwork, PrunedVolume, RunSpec, VolumeSpec};
@@ -58,9 +59,11 @@ impl Connection {
         match self {
             Self::Connecting => "Connecting to Podman…".to_owned(),
             Self::NoPodman => "Podman is not installed (or not on PATH).".to_owned(),
-            Self::NoMachine => "No Podman machine yet: run `podman machine init`.".to_owned(),
+            Self::NoMachine => {
+                "No Podman machine yet: open the Machines page (7) and press n.".to_owned()
+            }
             Self::MachineStopped(name) => {
-                format!("Podman machine {name} is stopped: run `podman machine start`.")
+                format!("Podman machine {name} is stopped: open the Machines page (7) and press s.")
             }
             Self::MachineStarting(name) => format!("Podman machine {name} is starting…"),
             Self::Unreachable(reason) => format!("Podman is unreachable: {reason}"),
@@ -180,6 +183,31 @@ impl PodAction {
     }
 }
 
+/// A request about Podman machines. They are managed with the `podman machine` command and can
+/// take minutes, so each runs on its own thread.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MachineCommand {
+    /// List the machines; answered with [`Msg::Machines`].
+    List,
+    /// Start a machine.
+    Start {
+        /// The machine's name.
+        name: String,
+    },
+    /// Stop a machine.
+    Stop {
+        /// The machine's name.
+        name: String,
+    },
+    /// Delete a machine and its disk.
+    Remove {
+        /// The machine's name.
+        name: String,
+    },
+    /// Create a machine (downloads its image on first use).
+    Create(MachineSpec),
+}
+
 /// A request from the UI to the worker.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
@@ -258,6 +286,8 @@ pub enum Command {
     StopLogs,
     /// A request for the Kubernetes thread.
     Kube(KubeCommand),
+    /// Something to do with Podman machines.
+    Machine(MachineCommand),
     /// Stop the worker.
     Shutdown,
 }
@@ -274,6 +304,8 @@ pub enum Msg {
     },
     /// The result of an action: `Ok` is a notice, `Err` the failure message.
     Done(Result<String, String>),
+    /// The Podman machines, or why they could not be listed.
+    Machines(Result<Vec<Machine>, String>),
     /// The contexts found in the kubeconfig.
     KubeConfig {
         /// Every context, in file order.
@@ -354,6 +386,7 @@ impl Engine {
             socket_override,
             client: Arc::clone(&shared),
             kube: kube_worker::spawn(Arc::clone(&send)),
+            commands: commands.clone(),
             send,
             logs: None,
             backlog: VecDeque::new(),
@@ -413,6 +446,8 @@ struct Worker {
     backlog: VecDeque<Command>,
     /// The Kubernetes thread's inbox.
     kube: Sender<KubeCommand>,
+    /// This worker's own inbox, for threads that must ask it to refresh when they finish.
+    commands: Sender<Command>,
 }
 
 impl Worker {
@@ -499,6 +534,7 @@ impl Worker {
                 }
                 Command::PullImage { reference } => self.pull_image(&reference),
                 Command::Kube(command) => self.kube.send(command).is_ok(),
+                Command::Machine(command) => self.machine(command),
                 Command::Inspect { resource, id } => self.inspect(resource, &id),
                 Command::FollowLogs { session, id } => self.follow_logs(session, &id),
                 Command::StopLogs => {
@@ -677,6 +713,14 @@ impl Worker {
         true
     }
 
+    /// Run a machine command on its own thread. `false` means the UI is gone.
+    fn machine(&self, command: MachineCommand) -> bool {
+        let send = Arc::clone(&self.send);
+        let refresh = self.commands.clone();
+        thread::spawn(move || run_machine(command, send.as_ref(), &refresh));
+        true
+    }
+
     /// Start pulling `reference` on its own thread, so the worker keeps serving other commands.
     /// `false` means the UI is gone.
     fn pull_image(&self, reference: &str) -> bool {
@@ -755,6 +799,52 @@ fn discover(
         Ok(snapshot) => (Connection::Running, Some(snapshot), Some(client)),
         Err(error) => (Connection::Unreachable(error.to_string()), None, None),
     }
+}
+
+fn list_machines() -> Msg {
+    Msg::Machines(machine::list_machines().map_err(|error| error.to_string()))
+}
+
+/// Do one machine command, report it, and re-list. After a change the engine's connection may
+/// have come or gone, so the worker is asked to look again.
+fn run_machine(command: MachineCommand, send: &dyn Fn(Msg) -> bool, refresh: &Sender<Command>) {
+    let (announce, done, failed, result) = match command {
+        MachineCommand::List => {
+            send(list_machines());
+            return;
+        }
+        MachineCommand::Start { name } => (
+            format!("Starting machine {name}…"),
+            format!("Started machine {name}"),
+            format!("start machine {name}"),
+            machine::start_machine(&name),
+        ),
+        MachineCommand::Stop { name } => (
+            format!("Stopping machine {name}…"),
+            format!("Stopped machine {name}"),
+            format!("stop machine {name}"),
+            machine::stop_machine(&name),
+        ),
+        MachineCommand::Remove { name } => (
+            format!("Removing machine {name}…"),
+            format!("Removed machine {name}"),
+            format!("remove machine {name}"),
+            machine::remove_machine(&name),
+        ),
+        MachineCommand::Create(spec) => (
+            format!("Creating machine {} (this can take minutes)…", spec.name),
+            format!("Created machine {}", spec.name),
+            format!("create machine {}", spec.name),
+            machine::create_machine(&spec),
+        ),
+    };
+    send(Msg::Done(Ok(announce)));
+    let notice = result
+        .map(|()| done)
+        .map_err(|error| format!("Could not {failed}: {error}"));
+    send(Msg::Done(notice));
+    send(list_machines());
+    drop(refresh.send(Command::Refresh));
 }
 
 /// What to call something the user may have left unnamed: its name, else the short id.

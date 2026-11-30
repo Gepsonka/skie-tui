@@ -4,11 +4,12 @@
 //! Parsing is deliberately plain: comma-separated lists, `a:b` pairs. Every parser is a pure
 //! function that says which input it did not understand.
 
+use skie_podman::machine::MachineSpec;
 use skie_podman::{
     Mount, NetworkMode, NetworkSpec, PodSpec, RestartPolicy, RunSpec, VolumeSpec, is_cidr,
 };
 
-use crate::engine::Command;
+use crate::engine::{Command, MachineCommand};
 use crate::form::{Field, Form};
 
 /// Which form is open.
@@ -25,6 +26,8 @@ pub enum FormKind {
     Network,
     /// Create a pod.
     Pod,
+    /// Create a Podman machine.
+    Machine,
 }
 
 /// A fresh form of `kind`.
@@ -78,6 +81,26 @@ pub fn new_form(kind: &FormKind) -> Form {
                 Field::text("labels", "Labels", "key=value, other=value"),
             ],
         ),
+        FormKind::Machine => {
+            let defaults = MachineSpec::default();
+            Form::new(
+                "Create a Podman machine",
+                "Create",
+                vec![
+                    Field::text("name", "Name", "letters, digits, _ . -").with_text(&defaults.name),
+                    Field::text("cpus", "CPUs", "").with_text(&defaults.cpus.to_string()),
+                    Field::text("memory", "Memory (MiB)", "")
+                        .with_text(&defaults.memory_mib.to_string()),
+                    Field::text("disk", "Disk (GiB)", "").with_text(&defaults.disk_gib.to_string()),
+                    Field::toggle(
+                        "rootful",
+                        "Rootful (containers run as root)",
+                        defaults.rootful,
+                    ),
+                    Field::toggle("start", "Start it once created", defaults.start_now),
+                ],
+            )
+        }
         FormKind::Pod => Form::new(
             "Create a pod",
             "Create",
@@ -99,6 +122,9 @@ pub fn build(kind: &FormKind, form: &Form) -> Result<Command, String> {
             labels: parse_pairs(form.text("labels"), "Labels")?,
         })),
         FormKind::Network => build_network(form).map(Command::CreateNetwork),
+        FormKind::Machine => {
+            build_machine(form).map(|spec| Command::Machine(MachineCommand::Create(spec)))
+        }
         FormKind::Pod => Ok(Command::CreatePod(PodSpec {
             name: form.text("name").to_owned(),
             ports: parse_ports(form.text("ports"))?,
@@ -128,6 +154,25 @@ fn build_run(form: &Form) -> Result<RunSpec, String> {
         memory_bytes: parse_memory(form.text("memory"))?,
         cpus: parse_cpus(form.text("cpus"))?,
     })
+}
+
+fn build_machine(form: &Form) -> Result<MachineSpec, String> {
+    let number = |id: &str, label: &str| {
+        form.text(id)
+            .parse::<u64>()
+            .map_err(|_error| format!("{label}: \"{}\" is not a whole number", form.text(id)))
+    };
+    let spec = MachineSpec {
+        name: form.text("name").to_owned(),
+        cpus: u32::try_from(number("cpus", "CPUs")?)
+            .map_err(|_error| "CPUs: that is too many".to_owned())?,
+        memory_mib: number("memory", "Memory")?,
+        disk_gib: number("disk", "Disk")?,
+        rootful: form.is_on("rootful"),
+        start_now: form.is_on("start"),
+    };
+    spec.validate()?;
+    Ok(spec)
 }
 
 fn build_network(form: &Form) -> Result<NetworkSpec, String> {
@@ -299,7 +344,7 @@ mod tests {
         FormKind, build, new_form, parse_cpus, parse_memory, parse_mounts, parse_network,
         parse_pairs, parse_ports, parse_restart,
     };
-    use crate::engine::Command;
+    use crate::engine::{Command, MachineCommand};
     use crate::form::Form;
 
     fn fill(form: &mut Form, id: &str, text: &str) {
@@ -602,6 +647,47 @@ mod tests {
             "other toggles default off"
         );
         assert_eq!(spec.subnet, "10.89.0.0/24", "subnet");
+    }
+
+    #[test]
+    fn the_machine_form_starts_with_podmans_defaults_and_builds_a_create_command() {
+        let form = new_form(&FormKind::Machine);
+        assert_eq!(form.text("name"), "podman-machine-default", "default name");
+        assert_eq!(form.text("cpus"), "4", "default cpus");
+        assert!(form.is_on("start"), "starts by default");
+        let Ok(Command::Machine(MachineCommand::Create(spec))) = build(&FormKind::Machine, &form)
+        else {
+            panic!("expected a create command");
+        };
+        assert_eq!(
+            spec,
+            skie_podman::machine::MachineSpec::default(),
+            "same as the defaults"
+        );
+    }
+
+    #[test]
+    fn the_machine_form_names_what_is_wrong() {
+        for (id, text, word) in [
+            ("name", "-bad name", "Name"),
+            ("cpus", "many", "CPUs"),
+            ("cpus", "0", "CPUs"),
+            ("memory", "100", "Memory"),
+            ("memory", "lots", "Memory"),
+            ("disk", "0", "Disk"),
+            ("disk", "x", "Disk"),
+        ] {
+            let mut form = new_form(&FormKind::Machine);
+            fill(&mut form, id, "");
+            // The field starts filled in, so clear it first.
+            form.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+            fill(&mut form, id, text);
+            let result = build(&FormKind::Machine, &form);
+            assert!(
+                result.as_ref().is_err_and(|message| message.contains(word)),
+                "{id}={text}: {result:?}"
+            );
+        }
     }
 
     #[test]

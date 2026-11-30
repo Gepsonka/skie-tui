@@ -16,17 +16,20 @@ pub enum Page {
     Networks,
     /// Kubernetes clusters and workloads.
     Kubernetes,
+    /// Podman machines (the VMs Podman runs in on macOS and Windows).
+    Machines,
 }
 
 impl Page {
     /// Every page, in tab-bar order.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Containers,
         Self::Pods,
         Self::Images,
         Self::Volumes,
         Self::Networks,
         Self::Kubernetes,
+        Self::Machines,
     ];
 
     /// The label shown in the tab bar.
@@ -38,6 +41,7 @@ impl Page {
             Self::Volumes => "Volumes",
             Self::Networks => "Networks",
             Self::Kubernetes => "Kubernetes",
+            Self::Machines => "Machines",
         }
     }
 
@@ -50,6 +54,7 @@ impl Page {
             Self::Volumes => 3,
             Self::Networks => 4,
             Self::Kubernetes => 5,
+            Self::Machines => 6,
         }
     }
 
@@ -62,7 +67,8 @@ impl Page {
             Self::Images => Self::Volumes,
             Self::Volumes => Self::Networks,
             Self::Networks => Self::Kubernetes,
-            Self::Kubernetes => Self::Containers,
+            Self::Kubernetes => Self::Machines,
+            Self::Machines => Self::Containers,
         }
     }
 
@@ -70,7 +76,8 @@ impl Page {
     #[must_use]
     pub const fn previous(self) -> Self {
         match self {
-            Self::Containers => Self::Kubernetes,
+            Self::Containers => Self::Machines,
+            Self::Machines => Self::Kubernetes,
             Self::Pods => Self::Containers,
             Self::Images => Self::Pods,
             Self::Volumes => Self::Images,
@@ -96,10 +103,10 @@ mod tests {
             assert_eq!(page.next().previous(), page, "next/previous must invert");
             assert_eq!(page.previous().next(), page, "previous/next must invert");
         }
-        assert_eq!(Page::Kubernetes.next(), Page::Containers, "next wraps");
+        assert_eq!(Page::Machines.next(), Page::Containers, "next wraps");
         assert_eq!(
             Page::Containers.previous(),
-            Page::Kubernetes,
+            Page::Machines,
             "previous wraps"
         );
     }
@@ -116,6 +123,7 @@ mod tests {
         assert_eq!(Page::from_number(1), Some(Page::Containers));
         assert_eq!(Page::from_number(6), Some(Page::Kubernetes));
         assert_eq!(Page::from_number(0), None);
-        assert_eq!(Page::from_number(7), None);
+        assert_eq!(Page::from_number(7), Some(Page::Machines));
+        assert_eq!(Page::from_number(8), None);
     }
 }

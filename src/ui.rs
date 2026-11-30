@@ -64,10 +64,18 @@ fn render_body(app: &App, frame: &mut Frame<'_>, area: Rect) {
         detail::render(open, frame, area);
         return;
     }
-    // Kubernetes does not go through Podman, so it works with the engine down.
-    if app.page() == Page::Kubernetes {
-        kube::render(app, frame, area);
-        return;
+    // Kubernetes and the machines do not go through the Podman API, so they work with the
+    // engine down.
+    match app.page() {
+        Page::Kubernetes => {
+            kube::render(app, frame, area);
+            return;
+        }
+        Page::Machines => {
+            lists::machines(app, frame, area);
+            return;
+        }
+        _ => {}
     }
     if *app.connection() != Connection::Running {
         let message = Paragraph::new(app.connection().describe())
@@ -83,7 +91,7 @@ fn render_body(app: &App, frame: &mut Frame<'_>, area: Rect) {
         Page::Pods => lists::pods(app, frame, area),
         Page::Volumes => lists::volumes(app, frame, area),
         Page::Networks => lists::networks(app, frame, area),
-        Page::Kubernetes => {}
+        Page::Kubernetes | Page::Machines => {}
     }
 }
 
@@ -138,12 +146,16 @@ fn page_help(app: &App) -> &'static str {
             .kube()
             .session()
             .map_or_else(|| app.kube().contexts().mode(), |open| open.list().mode()),
+        Page::Machines => app.machines().list().mode(),
     };
     match mode {
         Mode::Filtering => " type to filter   Enter: keep   Esc: clear ",
         Mode::Prompting(_) => " type an image to pull   Enter: pull   Esc: cancel ",
         Mode::ConfirmRemove { .. } => " y: remove   any other key: cancel ",
         Mode::ConfirmPrune => " y: prune   any other key: cancel ",
+        Mode::Browsing if app.page() == Page::Machines => {
+            " j/k move  s start  x stop  n new  d remove  R refresh  / filter  Tab page  q quit "
+        }
         Mode::Browsing if app.page() == Page::Kubernetes => {
             if app.kube().session().is_some() {
                 " [ ] kind  Enter open  i describe  y yaml  a all namespaces  d delete  +/- scale  r restart  b back  / filter "
@@ -898,6 +910,74 @@ mod tests {
             !text.contains("start / stop / restart"),
             "container keys are not shown: {text}"
         );
+    }
+
+    #[test]
+    fn machines_are_listed_with_their_state_and_resources_even_with_podman_down() {
+        let mut app = app();
+        app.handle_msg(Msg::State {
+            connection: Connection::MachineStopped("dev".to_owned()),
+            snapshot: None,
+        });
+        app.handle_key(KeyEvent::new(KeyCode::Char('7'), KeyModifiers::NONE));
+        assert!(
+            screen(&app, 110, 10).contains("Listing the Podman machines"),
+            "while waiting"
+        );
+        app.handle_msg(Msg::Machines(Ok(vec![
+            skie_podman::machine::Machine {
+                name: "dev".to_owned(),
+                default: true,
+                running: false,
+                vm_type: "wsl".to_owned(),
+                cpus: 6,
+                memory: 2_000_000_000,
+                disk_size: 100_000_000_000,
+                ..skie_podman::machine::Machine::default()
+            },
+            skie_podman::machine::Machine {
+                name: "ci".to_owned(),
+                running: true,
+                ..skie_podman::machine::Machine::default()
+            },
+        ])));
+        let text = screen(&app, 120, 12);
+        for expected in [
+            "Machines (2/2)",
+            "dev",
+            "wsl",
+            "Stopped",
+            "Running",
+            "2.0 GB",
+            "100.0 GB",
+            "*",
+        ] {
+            assert!(text.contains(expected), "{expected} missing from {text}");
+        }
+        assert!(
+            text.contains("Machines page") || text.contains("s start"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_machine_listing_failure_is_shown_with_the_way_forward() {
+        let mut app = app();
+        app.handle_key(KeyEvent::new(KeyCode::Char('7'), KeyModifiers::NONE));
+        app.handle_msg(Msg::Machines(Err("podman exploded".to_owned())));
+        let text = screen(&app, 120, 10);
+        assert!(text.contains("podman exploded"), "{text}");
+    }
+
+    #[test]
+    fn the_stopped_machine_message_points_at_the_machines_page() {
+        let mut app = app();
+        app.handle_msg(Msg::State {
+            connection: Connection::MachineStopped("dev".to_owned()),
+            snapshot: None,
+        });
+        let text = screen(&app, 120, 10);
+        assert!(text.contains("Machines page (7)"), "{text}");
     }
 
     #[test]
