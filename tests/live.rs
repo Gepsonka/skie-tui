@@ -16,6 +16,7 @@ mod engine {
         Resource, Snapshot,
     };
     use skie_tui::kube_worker::KubeCommand;
+    use skie_tui::quadlet_worker::{QuadletCommand, QuadletView};
 
     const WAIT: Duration = Duration::from_secs(60);
 
@@ -86,7 +87,9 @@ mod engine {
                 | Msg::KubeConfig { .. }
                 | Msg::KubeNamespaces { .. }
                 | Msg::KubeItems { .. }
-                | Msg::Machines(_) => {}
+                | Msg::Machines(_)
+                | Msg::Quadlets(_)
+                | Msg::QuadletSource { .. } => {}
             }
         }
 
@@ -350,6 +353,93 @@ mod engine {
                 return;
             }
         }
+    }
+
+    /// Removes the throwaway quadlet even when an assertion fails halfway.
+    struct RemoveOnDrop(String);
+
+    impl Drop for RemoveOnDrop {
+        fn drop(&mut self) {
+            let machines = skie_podman::machine::list_machines().unwrap_or_default();
+            let running = machines.iter().find(|machine| machine.running);
+            if let Some(backend) =
+                skie_quadlet::Backend::detect(running.map(|found| found.name.as_str()))
+            {
+                let quadlets = skie_quadlet::Quadlets::new(skie_quadlet::SystemShell::new(backend));
+                drop(quadlets.remove(&self.0, &skie_tui::quadlet_worker::unit_name(&self.0)));
+            }
+        }
+    }
+
+    /// Creates, lists, reads, changes and removes a throwaway `.volume` quadlet (never started,
+    /// so no volume is ever created) in the running machine or on this Linux host.
+    #[test]
+    #[ignore = "needs a running Podman machine (or Linux with systemd)"]
+    fn creates_reads_saves_and_removes_a_throwaway_quadlet() {
+        let (reports, inbox) = mpsc::channel();
+        let engine = Engine::spawn(None, reports, |msg| msg);
+        let commands = engine.commands();
+        let name = format!("skie-tui-live-{}.volume", std::process::id());
+        let _cleanup = RemoveOnDrop(name.clone());
+        let send = |command: QuadletCommand| {
+            commands
+                .send(EngineCommand::Quadlet(command))
+                .expect("the worker is alive");
+        };
+        // Waits for the next listing, ignoring everything else.
+        let listing = || loop {
+            if let Msg::Quadlets(result) = inbox.recv_timeout(WAIT).expect("a listing") {
+                return result.expect("the quadlets can be listed");
+            }
+        };
+
+        send(QuadletCommand::Create { name: name.clone() });
+        let created = listing();
+        assert!(
+            created.quadlets.iter().any(|found| found.name == name),
+            "the new quadlet is listed in {}",
+            created.place
+        );
+
+        send(QuadletCommand::Text {
+            key: "definition".to_owned(),
+            name: name.clone(),
+            unit: skie_tui::quadlet_worker::unit_name(&name),
+            view: QuadletView::Definition,
+        });
+        let text = loop {
+            if let Msg::Inspect { id, result, .. } = inbox.recv_timeout(WAIT).expect("an answer")
+                && id == "definition"
+            {
+                break result.expect("the file can be read");
+            }
+        };
+        assert!(text.contains("[Volume]"), "the starter template: {text}");
+
+        send(QuadletCommand::Save {
+            name: name.clone(),
+            content: format!("{text}Label=made-by=skie-tui\n"),
+        });
+        listing();
+        send(QuadletCommand::Read { name: name.clone() });
+        let saved = loop {
+            if let Msg::QuadletSource { result, .. } =
+                inbox.recv_timeout(WAIT).expect("the file text")
+            {
+                break result.expect("the file can be read");
+            }
+        };
+        assert!(
+            saved.contains("Label=made-by=skie-tui"),
+            "the edit was saved: {saved}"
+        );
+
+        send(QuadletCommand::Remove { name: name.clone() });
+        let after = listing();
+        assert!(
+            after.quadlets.iter().all(|found| found.name != name),
+            "the quadlet is gone"
+        );
     }
 
     /// Lists the machines (read-only; the machines themselves are never started or stopped).

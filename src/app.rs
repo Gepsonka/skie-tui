@@ -7,8 +7,9 @@ use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModif
 
 use crate::containers::{ContainersView, KeyResult};
 use crate::detail::{Detail, DetailKey, Tab};
+use crate::editor;
 use crate::engine::{Command, Connection, Msg, Resource, Snapshot};
-use crate::event::AppEvent;
+use crate::event::{AppEvent, ReaderPause};
 use crate::form::{Form, FormKey};
 use crate::forms::{self, FormKind};
 use crate::images::ImagesView;
@@ -16,6 +17,8 @@ use crate::kube::KubeState;
 use crate::list::{ListState, Mode, PageKey};
 use crate::machines::MachinesState;
 use crate::page::Page;
+use crate::quadlet_worker::QuadletCommand;
+use crate::quadlets::QuadletsState;
 use crate::ui;
 use crate::{networks, pods, volumes};
 
@@ -35,6 +38,13 @@ struct ActiveForm {
     form: Form,
 }
 
+/// A quadlet file waiting to be opened in the user's editor.
+#[derive(Debug)]
+struct PendingEdit {
+    name: String,
+    text: String,
+}
+
 /// The whole state of the running application.
 #[derive(Debug)]
 pub struct App {
@@ -49,6 +59,7 @@ pub struct App {
     networks: ListState,
     kube: KubeState,
     machines: MachinesState,
+    quadlets: QuadletsState,
     notice: Option<Notice>,
     /// The open container detail view, which covers the page while it exists.
     detail: Option<Detail>,
@@ -59,6 +70,10 @@ pub struct App {
     /// Source of log stream numbers; each opened detail view gets a new one.
     next_session: u64,
     commands: Sender<Command>,
+    /// A quadlet to edit once the current event is handled; needs the terminal.
+    pending_edit: Option<PendingEdit>,
+    /// Stops the terminal reader while an editor owns the terminal.
+    reader: Option<ReaderPause>,
 }
 
 impl App {
@@ -76,13 +91,24 @@ impl App {
             networks: ListState::default(),
             kube: KubeState::default(),
             machines: MachinesState::default(),
+            quadlets: QuadletsState::default(),
             notice: None,
             detail: None,
             form: None,
             help_open: false,
             next_session: 1,
             commands,
+            pending_edit: None,
+            reader: None,
         }
+    }
+
+    /// The same application, able to hand the terminal to an editor: `reader` is paused for
+    /// the duration so the editor gets every key.
+    #[must_use]
+    pub fn with_reader(mut self, reader: ReaderPause) -> Self {
+        self.reader = Some(reader);
+        self
     }
 
     /// Whether the key reference is showing.
@@ -150,6 +176,11 @@ impl App {
         &self.machines
     }
 
+    /// The Quadlets page state.
+    pub const fn quadlets(&self) -> &QuadletsState {
+        &self.quadlets
+    }
+
     /// The Kubernetes page state.
     pub const fn kube(&self) -> &KubeState {
         &self.kube
@@ -169,7 +200,8 @@ impl App {
         while !self.should_quit {
             terminal.draw(|frame| ui::render(self, frame))?;
             // A resize needs no handling of its own: the next loop iteration redraws.
-            match events.recv() {
+            let event = events.recv();
+            match event {
                 Ok(AppEvent::Terminal(Ok(Event::Key(key)))) => self.handle_key(key),
                 Ok(AppEvent::Terminal(Ok(_))) => {}
                 Ok(AppEvent::Terminal(Err(error))) => return Err(error),
@@ -177,8 +209,46 @@ impl App {
                 // Every sender is gone: nothing can ever arrive again.
                 Err(_) => break,
             }
+            if let Some(pending) = self.pending_edit.take() {
+                self.edit(terminal, &pending);
+            }
         }
         Ok(())
+    }
+
+    /// Open a quadlet in the user's editor with the terminal handed over, then save the result.
+    fn edit(&mut self, terminal: &mut DefaultTerminal, pending: &PendingEdit) {
+        let editor = editor::resolve(
+            std::env::var_os("VISUAL").as_deref(),
+            std::env::var_os("EDITOR").as_deref(),
+        );
+        if let Some(reader) = &self.reader {
+            reader.pause();
+        }
+        ratatui::restore();
+        let result = editor::edit(&editor, &pending.name, &pending.text);
+        *terminal = ratatui::init();
+        if let Some(reader) = &self.reader {
+            reader.resume();
+        }
+        match result {
+            Ok(Some(content)) => self.send(Command::Quadlet(QuadletCommand::Save {
+                name: pending.name.clone(),
+                content,
+            })),
+            Ok(None) => {
+                self.notice = Some(Notice {
+                    text: format!("No changes to {}", pending.name),
+                    is_error: false,
+                });
+            }
+            Err(error) => {
+                self.notice = Some(Notice {
+                    text: error,
+                    is_error: true,
+                });
+            }
+        }
     }
 
     /// Fold a report from the engine into the state.
@@ -204,6 +274,16 @@ impl App {
                 });
             }
             Msg::Machines(result) => self.machines.apply(result),
+            Msg::Quadlets(result) => self.quadlets.apply(result),
+            Msg::QuadletSource { name, result } => match result {
+                Ok(text) => self.pending_edit = Some(PendingEdit { name, text }),
+                Err(error) => {
+                    self.notice = Some(Notice {
+                        text: format!("Could not read {name}: {error}"),
+                        is_error: true,
+                    });
+                }
+            },
             Msg::KubeConfig {
                 contexts,
                 current,
@@ -396,6 +476,7 @@ impl App {
                 .session()
                 .map_or_else(|| self.kube.contexts().mode(), |open| open.list().mode()),
             Page::Machines => self.machines.list().mode(),
+            Page::Quadlets => self.quadlets.list().mode(),
         };
         matches!(mode, Mode::Filtering | Mode::Prompting(_))
     }
@@ -410,6 +491,7 @@ impl App {
             Page::Networks => networks::handle_key(&mut self.networks, key, &snapshot.networks),
             Page::Kubernetes => self.kube.handle_key(key),
             Page::Machines => self.machines.handle_key(key),
+            Page::Quadlets => self.quadlets.handle_key(key),
             Page::Containers => PageKey::Ignored,
         }
     }
@@ -424,6 +506,9 @@ impl App {
         }
         if page == Page::Machines {
             self.send(MachinesState::on_show());
+        }
+        if page == Page::Quadlets {
+            self.send(QuadletsState::on_show());
         }
     }
 
@@ -519,7 +604,7 @@ mod tests {
         app.handle_key(press(KeyCode::BackTab));
         assert_eq!(app.page(), Page::Containers, "backtab goes left");
         app.handle_key(press(KeyCode::Char('h')));
-        assert_eq!(app.page(), Page::Machines, "h wraps to the last page");
+        assert_eq!(app.page(), Page::Quadlets, "h wraps to the last page");
     }
 
     #[test]
@@ -1082,6 +1167,114 @@ mod tests {
                 name: "dev".to_owned()
             })),
             "s starts the stopped machine"
+        );
+    }
+
+    fn quadlet(name: &str, status: &str) -> skie_quadlet::Quadlet {
+        skie_quadlet::Quadlet {
+            name: name.to_owned(),
+            unit_name: String::new(),
+            path: String::new(),
+            status: status.to_owned(),
+            app: String::new(),
+        }
+    }
+
+    #[test]
+    fn the_quadlets_page_lists_when_shown_and_works_while_the_engine_is_down() {
+        use crate::quadlet_worker::{QuadletCommand, QuadletList};
+
+        let (mut app, inbox) = app();
+        app.handle_msg(Msg::State {
+            connection: Connection::MachineStopped("dev".to_owned()),
+            snapshot: None,
+        });
+        app.handle_key(press(KeyCode::Char('8')));
+        assert_eq!(app.page(), Page::Quadlets, "8 is the Quadlets tab");
+        assert_eq!(
+            inbox.try_recv(),
+            Ok(Command::Quadlet(QuadletCommand::List)),
+            "listing is requested when the page is shown"
+        );
+        app.handle_msg(Msg::Quadlets(Ok(QuadletList {
+            quadlets: vec![quadlet("web.container", "inactive/dead")],
+            place: "this computer".to_owned(),
+        })));
+        app.handle_key(press(KeyCode::Char('s')));
+        assert_eq!(
+            inbox.try_recv(),
+            Ok(Command::Quadlet(QuadletCommand::Unit {
+                action: skie_quadlet::manager::UnitAction::Start,
+                name: "web.container".to_owned(),
+                unit: "web.service".to_owned(),
+            })),
+            "s starts the unit with no engine connection"
+        );
+        app.handle_key(press(KeyCode::Char('n')));
+        assert_eq!(
+            app.form().map(Form::title),
+            Some("Create a quadlet"),
+            "n opens the create form"
+        );
+    }
+
+    #[test]
+    fn a_read_quadlet_waits_for_the_editor_and_a_failed_read_is_an_error_notice() {
+        let (mut app, _inbox) = app();
+        app.handle_msg(Msg::QuadletSource {
+            name: "web.container".to_owned(),
+            result: Ok("[Container]\n".to_owned()),
+        });
+        assert!(
+            app.pending_edit
+                .as_ref()
+                .is_some_and(|pending| pending.name == "web.container"),
+            "the file is queued for the editor, which needs the terminal"
+        );
+        app.handle_msg(Msg::QuadletSource {
+            name: "db.container".to_owned(),
+            result: Err("No such file".to_owned()),
+        });
+        assert!(
+            app.notice().is_some_and(|notice| notice.is_error
+                && notice.text.contains("db.container")
+                && notice.text.contains("No such file")),
+            "{:?}",
+            app.notice()
+        );
+    }
+
+    #[test]
+    fn the_definition_viewer_receives_the_text_for_its_own_key_only() {
+        use crate::quadlet_worker::{QuadletCommand, QuadletList};
+
+        let (mut app, inbox) = app();
+        app.handle_key(press(KeyCode::Char('8')));
+        drop(inbox.try_recv());
+        app.handle_msg(Msg::Quadlets(Ok(QuadletList {
+            quadlets: vec![quadlet("web.container", "")],
+            place: "this computer".to_owned(),
+        })));
+        app.handle_key(press(KeyCode::Enter));
+        let Ok(Command::Quadlet(QuadletCommand::Text { key, .. })) = inbox.try_recv() else {
+            panic!("Enter asks for the definition");
+        };
+        assert!(app.detail().is_some(), "the viewer is open");
+        app.handle_msg(Msg::Inspect {
+            resource: Resource::Kube,
+            id: "quadlet-Status:web.container".to_owned(),
+            result: Ok("wrong view".to_owned()),
+        });
+        app.handle_msg(Msg::Inspect {
+            resource: Resource::Kube,
+            id: key,
+            result: Ok("[Container]\nImage=nginx".to_owned()),
+        });
+        let lines = app.detail().map(|open| open.visible_inspect(10));
+        assert_eq!(
+            lines,
+            Some(vec!["[Container]", "Image=nginx"]),
+            "only the matching answer is shown"
         );
     }
 

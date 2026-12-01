@@ -75,6 +75,10 @@ fn render_body(app: &App, frame: &mut Frame<'_>, area: Rect) {
             lists::machines(app, frame, area);
             return;
         }
+        Page::Quadlets => {
+            lists::quadlets(app, frame, area);
+            return;
+        }
         _ => {}
     }
     if *app.connection() != Connection::Running {
@@ -91,7 +95,7 @@ fn render_body(app: &App, frame: &mut Frame<'_>, area: Rect) {
         Page::Pods => lists::pods(app, frame, area),
         Page::Volumes => lists::volumes(app, frame, area),
         Page::Networks => lists::networks(app, frame, area),
-        Page::Kubernetes | Page::Machines => {}
+        Page::Kubernetes | Page::Machines | Page::Quadlets => {}
     }
 }
 
@@ -147,6 +151,7 @@ fn page_help(app: &App) -> &'static str {
             .session()
             .map_or_else(|| app.kube().contexts().mode(), |open| open.list().mode()),
         Page::Machines => app.machines().list().mode(),
+        Page::Quadlets => app.quadlets().list().mode(),
     };
     match mode {
         Mode::Filtering => " type to filter   Enter: keep   Esc: clear ",
@@ -155,6 +160,9 @@ fn page_help(app: &App) -> &'static str {
         Mode::ConfirmPrune => " y: prune   any other key: cancel ",
         Mode::Browsing if app.page() == Page::Machines => {
             " j/k move  s start  x stop  n new  d remove  R refresh  / filter  Tab page  q quit "
+        }
+        Mode::Browsing if app.page() == Page::Quadlets => {
+            " j/k move  s start  x stop  r restart  Enter definition  u unit  t status  o logs  e edit  n new  d remove  / filter  q quit "
         }
         Mode::Browsing if app.page() == Page::Kubernetes => {
             if app.kube().session().is_some() {
@@ -958,6 +966,65 @@ mod tests {
             text.contains("Machines page") || text.contains("s start"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn quadlets_are_listed_with_kind_state_and_unit_even_with_podman_down() {
+        use crate::quadlet_worker::QuadletList;
+
+        let mut app = app();
+        app.handle_msg(Msg::State {
+            connection: Connection::MachineStopped("dev".to_owned()),
+            snapshot: None,
+        });
+        app.handle_key(KeyEvent::new(KeyCode::Char('8'), KeyModifiers::NONE));
+        assert!(
+            screen(&app, 110, 10).contains("Listing the quadlets"),
+            "while waiting"
+        );
+        let item = |name: &str, status: &str| skie_quadlet::Quadlet {
+            name: name.to_owned(),
+            unit_name: String::new(),
+            path: String::new(),
+            status: status.to_owned(),
+            app: String::new(),
+        };
+        app.handle_msg(Msg::Quadlets(Ok(QuadletList {
+            quadlets: vec![
+                item("web.container", "active/running"),
+                item("data.volume", "inactive/dead"),
+            ],
+            place: "machine dev".to_owned(),
+        })));
+        let text = screen(&app, 120, 12);
+        for expected in [
+            "Quadlets on machine dev (2/2)",
+            "web.container",
+            "active/running",
+            "web.service",
+            "data.volume",
+            "data-volume.service",
+            "Volume",
+        ] {
+            assert!(text.contains(expected), "{expected} missing from {text}");
+        }
+        assert!(
+            text.contains("s start") && text.contains("e edit"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn quadlets_without_a_machine_explain_where_to_go() {
+        let mut app = app();
+        app.handle_key(KeyEvent::new(KeyCode::Char('8'), KeyModifiers::NONE));
+        app.handle_msg(Msg::Quadlets(Err(
+            "Quadlets live inside the Podman machine: start one on the Machines page (7)"
+                .to_owned(),
+        )));
+        let text = screen(&app, 120, 10);
+        assert!(text.contains("Machines page (7)"), "{text}");
+        assert!(text.contains("R: try again"), "{text}");
     }
 
     #[test]

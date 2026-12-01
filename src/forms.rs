@@ -11,6 +11,7 @@ use skie_podman::{
 
 use crate::engine::{Command, MachineCommand};
 use crate::form::{Field, Form};
+use crate::quadlet_worker::QuadletCommand;
 
 /// Which form is open.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,6 +29,8 @@ pub enum FormKind {
     Pod,
     /// Create a Podman machine.
     Machine,
+    /// Create a quadlet from the starter template for its kind.
+    Quadlet,
 }
 
 /// A fresh form of `kind`.
@@ -101,6 +104,15 @@ pub fn new_form(kind: &FormKind) -> Form {
                 ],
             )
         }
+        FormKind::Quadlet => Form::new(
+            "Create a quadlet",
+            "Create",
+            vec![Field::text(
+                "name",
+                "File name",
+                "web.container; also .pod .volume .network .kube .image .build",
+            )],
+        ),
         FormKind::Pod => Form::new(
             "Create a pod",
             "Create",
@@ -124,6 +136,13 @@ pub fn build(kind: &FormKind, form: &Form) -> Result<Command, String> {
         FormKind::Network => build_network(form).map(Command::CreateNetwork),
         FormKind::Machine => {
             build_machine(form).map(|spec| Command::Machine(MachineCommand::Create(spec)))
+        }
+        FormKind::Quadlet => {
+            let name = form.text("name").trim();
+            skie_quadlet::model::validate_name(name).map_err(|error| error.to_string())?;
+            Ok(Command::Quadlet(QuadletCommand::Create {
+                name: name.to_owned(),
+            }))
         }
         FormKind::Pod => Ok(Command::CreatePod(PodSpec {
             name: form.text("name").to_owned(),
@@ -346,6 +365,7 @@ mod tests {
     };
     use crate::engine::{Command, MachineCommand};
     use crate::form::Form;
+    use crate::quadlet_worker::QuadletCommand;
 
     fn fill(form: &mut Form, id: &str, text: &str) {
         // Focus the field by tabbing to it, type the text, then come back to the start.
@@ -686,6 +706,27 @@ mod tests {
             assert!(
                 result.as_ref().is_err_and(|message| message.contains(word)),
                 "{id}={text}: {result:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_quadlet_form_builds_a_create_command_and_checks_the_name() {
+        let mut form = new_form(&FormKind::Quadlet);
+        fill(&mut form, "name", "  web.container ");
+        assert_eq!(
+            build(&FormKind::Quadlet, &form),
+            Ok(Command::Quadlet(QuadletCommand::Create {
+                name: "web.container".to_owned()
+            })),
+            "the name is trimmed"
+        );
+        for bad in ["", "web", "web.txt", "-x.container", "a b.container"] {
+            let mut form = new_form(&FormKind::Quadlet);
+            fill(&mut form, "name", bad);
+            assert!(
+                build(&FormKind::Quadlet, &form).is_err(),
+                "{bad:?} should be refused"
             );
         }
     }

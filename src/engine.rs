@@ -18,6 +18,7 @@ use std::thread;
 use std::time::Duration;
 
 use crate::kube_worker::{self, KubeCommand, KubeItems, KubeQuery};
+use crate::quadlet_worker::{self, QuadletCommand, QuadletList};
 use skie_kube::KubeContext;
 use skie_kube::resources::Namespace;
 use skie_podman::events::{self, Update};
@@ -135,7 +136,7 @@ pub enum Resource {
     Volume,
     /// A container network.
     Network,
-    /// A Kubernetes object (its text is fetched by the Kubernetes thread, not by Podman).
+    /// Text fetched by another thread than Podman's: a Kubernetes object or a quadlet.
     Kube,
 }
 
@@ -288,6 +289,8 @@ pub enum Command {
     Kube(KubeCommand),
     /// Something to do with Podman machines.
     Machine(MachineCommand),
+    /// Something to do with quadlets.
+    Quadlet(QuadletCommand),
     /// Stop the worker.
     Shutdown,
 }
@@ -306,6 +309,15 @@ pub enum Msg {
     Done(Result<String, String>),
     /// The Podman machines, or why they could not be listed.
     Machines(Result<Vec<Machine>, String>),
+    /// The quadlets, or why they could not be listed.
+    Quadlets(Result<QuadletList, String>),
+    /// A quadlet file's text, fetched so it can be edited.
+    QuadletSource {
+        /// The quadlet's file name.
+        name: String,
+        /// The file's text, or why it could not be read.
+        result: Result<String, String>,
+    },
     /// The contexts found in the kubeconfig.
     KubeConfig {
         /// Every context, in file order.
@@ -535,6 +547,7 @@ impl Worker {
                 Command::PullImage { reference } => self.pull_image(&reference),
                 Command::Kube(command) => self.kube.send(command).is_ok(),
                 Command::Machine(command) => self.machine(command),
+                Command::Quadlet(command) => self.quadlet(command),
                 Command::Inspect { resource, id } => self.inspect(resource, &id),
                 Command::FollowLogs { session, id } => self.follow_logs(session, &id),
                 Command::StopLogs => {
@@ -718,6 +731,13 @@ impl Worker {
         let send = Arc::clone(&self.send);
         let refresh = self.commands.clone();
         thread::spawn(move || run_machine(command, send.as_ref(), &refresh));
+        true
+    }
+
+    /// Run a quadlet command on its own thread. `false` means the UI is gone.
+    fn quadlet(&self, command: QuadletCommand) -> bool {
+        let send = Arc::clone(&self.send);
+        thread::spawn(move || quadlet_worker::run(command, send.as_ref()));
         true
     }
 

@@ -13,10 +13,10 @@ fn main() -> color_eyre::Result<()> {
     color_eyre::install()?;
 
     let (events, inbox) = mpsc::channel();
-    event::spawn_terminal_reader(events.clone());
+    let reader = event::spawn_terminal_reader(events.clone());
     // `CONTAINER_HOST` is honoured by the engine discovery itself, so no override is needed.
     let engine = Engine::spawn(None, events, AppEvent::Engine);
-    let mut app = App::new(engine.commands());
+    let mut app = App::new(engine.commands()).with_reader(reader);
 
     ratatui::run(|terminal| app.run(terminal, &inbox))?;
     // Dropping the engine stops its threads; do it explicitly now that the UI is gone.

@@ -76,6 +76,17 @@ const MACHINES: &[Entry] = &[
     entry("R, F5", "list the machines again"),
 ];
 
+const QUADLETS: &[Entry] = &[
+    entry("s / x / r", "start / stop / restart the quadlet's unit"),
+    entry("Enter, i", "show the quadlet file"),
+    entry("u", "show the systemd unit Podman generates from it"),
+    entry("t / o", "show its status / its journal"),
+    entry("e", "edit it in $VISUAL / $EDITOR, then save"),
+    entry("n", "create a quadlet from a starter template"),
+    entry("d, then y", "stop the unit and delete the file"),
+    entry("R, F5", "list the quadlets again"),
+];
+
 const KUBERNETES: &[Entry] = &[
     entry(
         "Enter",
@@ -121,6 +132,7 @@ pub const fn page_keys(page: Page) -> &'static [Entry] {
         Page::Networks => NETWORKS,
         Page::Kubernetes => KUBERNETES,
         Page::Machines => MACHINES,
+        Page::Quadlets => QUADLETS,
     }
 }
 

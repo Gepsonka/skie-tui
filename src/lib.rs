@@ -11,9 +11,11 @@
 //! - [`fmt`] formats sizes and ages for display.
 //! - [`kube`] is the Kubernetes page's state and [`kube_worker`] the thread that runs `kubectl`.
 //! - [`machines`] is the Podman machines page.
+//! - [`quadlets`] is the Quadlets page's state and [`quadlet_worker`] the thread that runs them.
 //! - [`help`] is the key reference behind `?`.
 //! - [`form`] is the generic form state and [`forms`] the concrete create/run forms.
 //! - [`detail`] holds a container's log and inspect views.
+//! - [`editor`] edits text in the user's own editor.
 //! - [`ui`] turns that state into widgets; it never mutates anything.
 //! - [`event`] merges terminal input and engine reports into one stream.
 //! - [`page`] lists the top-level pages the tab bar switches between.
@@ -21,6 +23,7 @@
 pub mod app;
 pub mod containers;
 pub mod detail;
+pub mod editor;
 pub mod engine;
 pub mod event;
 pub mod fmt;
@@ -35,5 +38,7 @@ pub mod machines;
 pub mod networks;
 pub mod page;
 pub mod pods;
+pub mod quadlet_worker;
+pub mod quadlets;
 pub mod ui;
 pub mod volumes;

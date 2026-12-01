@@ -14,6 +14,8 @@ use crate::fmt::{format_age, format_size};
 use crate::machines::state_label;
 use crate::networks::{format_flags, format_subnets};
 use crate::pods::is_running;
+use crate::quadlet_worker::unit_of;
+use skie_quadlet::{Kind, Quadlet};
 
 /// How long ago a Podman RFC 3339 timestamp was, or empty when it cannot be read.
 fn age(created: &str, now: i64) -> String {
@@ -179,6 +181,65 @@ pub(super) fn machines(app: &App, frame: &mut Frame<'_>, area: Rect) {
                 prompt: "",
             };
             table::render_list(frame, area, &spec, state.list(), machines);
+        }
+    }
+}
+
+pub(super) fn quadlets(app: &App, frame: &mut Frame<'_>, area: Rect) {
+    let state = app.quadlets();
+    let mut message = |text: String, color: Color| {
+        frame.render_widget(
+            Paragraph::new(text)
+                .style(Style::new().fg(color))
+                .alignment(Alignment::Center)
+                .wrap(Wrap { trim: true })
+                .block(Block::bordered().title(" Quadlets ")),
+            area,
+        );
+    };
+    match state.loaded() {
+        None => message("Listing the quadlets…".to_owned(), Color::Reset),
+        Some(Err(error)) => message(format!("{error}\n\nR: try again"), Color::Red),
+        Some(Ok(found)) => {
+            let title = format!("Quadlets on {}", found.place);
+            let spec = Spec {
+                title: &title,
+                noun: "quadlets",
+                empty: "No quadlets yet. Press n to create one.",
+                header: &["NAME", "KIND", "STATE", "UNIT", "APP"],
+                widths: &[
+                    Constraint::Fill(2),
+                    Constraint::Length(10),
+                    Constraint::Length(18),
+                    Constraint::Fill(2),
+                    Constraint::Fill(1),
+                ],
+                cells: &|quadlet: &Quadlet| {
+                    let style = if quadlet.is_active() {
+                        Style::new().fg(Color::Green)
+                    } else if quadlet.is_failed() {
+                        Style::new().fg(Color::Red)
+                    } else {
+                        Style::new().fg(Color::DarkGray)
+                    };
+                    vec![
+                        Cell::from(quadlet.name.clone()),
+                        Cell::from(quadlet.kind().map_or("", Kind::label)),
+                        Cell::from(if quadlet.status.is_empty() {
+                            "unknown".to_owned()
+                        } else {
+                            quadlet.status.clone()
+                        })
+                        .style(style),
+                        Cell::from(unit_of(quadlet)),
+                        Cell::from(quadlet.app.clone()),
+                    ]
+                },
+                confirm: &|name| format!("Stop and delete quadlet {name}? (y/N)"),
+                prune: "",
+                prompt: "",
+            };
+            table::render_list(frame, area, &spec, state.list(), &found.quadlets);
         }
     }
 }

@@ -18,6 +18,7 @@ ratatui = "0.30"
 # next to this repo.
 skie-podman = { path = "../skie/crates/skie-podman" }
 skie-kube = { path = "../skie/crates/skie-kube" }
+skie-quadlet = { path = "../skie/crates/skie-quadlet" }
 
 # ---- Lints -----------------------------------------------------------------------------------
 # CI (and `cargo lint`) runs clippy with `-D warnings`, so every `warn` below is a hard failure

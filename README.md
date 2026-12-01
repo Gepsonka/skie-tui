@@ -24,7 +24,7 @@ native Linux sockets).
 | Key                              | Action                                  |
 | -------------------------------- | --------------------------------------- |
 | `Tab`/`Shift-Tab`, `h`/`l`       | Switch page                             |
-| `1`-`7`                          | Jump to a page                          |
+| `1`-`8`                          | Jump to a page                          |
 | `j`/`k`, arrows, `g`/`G`         | Move in a list                          |
 | `s` / `x` / `r`                  | Start / stop / restart a container (`r`: not pods); start / stop a pod or machine |
 | `d`, then `y`                    | Remove the selected row (asks first)    |
@@ -42,7 +42,7 @@ In a container's detail view: `Tab` (or `l`/`i`) switches between logs and inspe
 `PgUp`/`PgDn`, `g`/`G` scroll, `f` toggles following the log, `q`/`Esc` goes back. Logs stream live
 (last 1000 lines first, 5000 kept) and have terminal escape codes stripped.
 
-All seven pages are implemented (list, filter, create, inspect and the actions above). Removing a pod removes its containers too (the prompt says
+All eight pages are implemented (list, filter, create, inspect and the actions above). Removing a pod removes its containers too (the prompt says
 so). Removing an image, volume or network is not forced, so one that is still in use is refused
 with a message. Pruning volumes deletes their data, which the prompt says.
 
@@ -60,6 +60,8 @@ live from Podman's event stream, with a 30 s fallback refresh.
 | `app`        | State and event handling; the only place state changes.                    |
 | `list`       | Selection, filter and prompts shared by every list page (pure).            |
 | `containers`, `images`, `pods`, `volumes`, `networks` | Each page's rows and actions (pure, no terminal needed). |
+| `quadlets`, `quadlet_worker` | The Quadlets page's rows and keys, and the thread that runs `skie-quadlet`. |
+| `editor`     | Edits text in `$VISUAL` / `$EDITOR` on a private temporary file.           |
 | `fmt`        | Sizes and ages for display.                                                |
 | `form`, `forms` | Generic form state; the concrete forms and their parsing (pure).      |
 | `ui`         | Pure rendering from state to widgets, tested on `TestBackend`.             |
@@ -113,3 +115,20 @@ anything runs) and `d` deletes one with its disk. Machines are managed with `pod
 the API, so the page works exactly when you need it: with Podman down. When the VM is stopped the
 status line says so and points here. Each operation runs on its own thread and the engine
 connection is retried when it finishes, so the other pages come back by themselves.
+
+## Quadlets
+
+Quadlets are `.container`, `.pod`, `.volume`, `.network`, `.kube`, `.image` and `.build` files that
+Podman turns into systemd services. The Quadlets page (`8`) manages them through `skie-quadlet`:
+on Linux it runs against this computer's user systemd, and on macOS and Windows inside the running
+Podman machine (the host's Podman client has no `quadlet` command). Like Machines and Kubernetes it
+does not need the Podman API.
+
+`s` / `x` / `r` start, stop and restart a quadlet's unit. `Enter` shows the file, `u` the unit
+Podman generates from it (or why it generates none), `t` its `systemctl status` and `o` its
+journal. `n` creates one from a starter template for its kind (`web.container`, `data.volume`, …),
+`e` edits it and `d` (then `y`) stops the unit and deletes the file.
+
+`e` hands the terminal to `$VISUAL`, else `$EDITOR`, else `vi` (arguments work: `code -w`), then
+saves what you wrote and reloads systemd. The text goes through a `0600` temporary file that is
+removed afterwards. An editor that exits with an error, or leaves the text unchanged, saves nothing.

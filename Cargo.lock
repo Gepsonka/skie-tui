@@ -1540,7 +1540,6 @@ dependencies = [
  "tar",
  "tempfile",
  "thiserror 2.0.21",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1561,6 +1560,7 @@ dependencies = [
  "ratatui",
  "skie-kube",
  "skie-podman",
+ "skie-quadlet",
 ]
 
 [[package]]
