@@ -35,6 +35,7 @@ native Linux sockets).
 | `/`                              | Filter (`Enter` keeps it, `Esc` clears) |
 | `R`, `F5`                        | Refresh now                             |
 | `p` (Images)                     | Pull an image (type a reference, `Enter`) |
+| `L` (Images)                     | Load the image into the local Kubernetes cluster |
 | `?`                              | Key reference for the current page      |
 | `q`, `Esc`, `Ctrl-C`             | Quit                                    |
 
@@ -60,6 +61,7 @@ live from Podman's event stream, with a 30 s fallback refresh.
 | `app`        | State and event handling; the only place state changes.                    |
 | `list`       | Selection, filter and prompts shared by every list page (pure).            |
 | `containers`, `images`, `pods`, `volumes`, `networks` | Each page's rows and actions (pure, no terminal needed). |
+| `local_cluster`, `cluster_worker` | The local k3s card's state and keys, and the thread that runs it. |
 | `quadlets`, `quadlet_worker` | The Quadlets page's rows and keys, and the thread that runs `skie-quadlet`. |
 | `editor`     | Edits text in `$VISUAL` / `$EDITOR` on a private temporary file.           |
 | `fmt`        | Sizes and ages for display.                                                |
@@ -106,6 +108,19 @@ namespace selects it, on a pod opens its logs, on anything else its description;
 `y` shows YAML, `a` toggles all namespaces, `d` (then `y`) deletes (never nodes, `default` or
 `kube-*`), `+` / `-` scale a deployment, `r` rolling-restarts it, `b` goes back to the contexts.
 Needs `kubectl` on `PATH`.
+
+### Local cluster
+
+Above the contexts, a card manages Skie's own single-node Kubernetes (k3s), which runs in a
+container inside the Podman machine. `e` creates it (or starts it again), `x` stops it keeping its
+data, and `D` (then `y`) deletes it with its data and context. Enabling pulls the k3s image the
+first time, waits until the API answers, and adds a `skie` context to your kubeconfig without
+changing your current context. If the machine does not yet delegate the `cpuset` cgroup controller
+the card asks first, because fixing that restarts the machine and stops its running containers.
+The API listens on `127.0.0.1:6443` only. On the Images page `L` loads the selected image into the
+cluster, so pods can use it with `imagePullPolicy: Never` and no registry. Like the Machines page it
+needs no Podman API, only a running machine.
+
 
 ## Machines
 

@@ -168,7 +168,7 @@ fn page_help(app: &App) -> &'static str {
             if app.kube().session().is_some() {
                 " [ ] kind  Enter open  i describe  y yaml  a all namespaces  d delete  +/- scale  r restart  b back  / filter "
             } else {
-                " j/k move  Enter connect  / filter  R reload kubeconfig  Tab page  q quit "
+                " j/k move  Enter connect  e enable/start k3s  x stop  D delete  / filter  R reload  q quit "
             }
         }
         Mode::Browsing if matches!(app.page(), Page::Volumes | Page::Networks) => {
@@ -386,7 +386,7 @@ mod tests {
             warnings: vec!["bad.yaml: not yaml".to_owned()],
             kubectl_installed: false,
         });
-        let text = screen(&app, 140, 12);
+        let text = screen(&app, 140, 18);
         for expected in [
             "Kubernetes contexts (2/2)",
             "dev-cluster",
@@ -1010,6 +1010,92 @@ mod tests {
         }
         assert!(
             text.contains("s start") && text.contains("e edit"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn the_cluster_card_shows_each_state_and_what_to_press() {
+        use crate::cluster_worker::ClusterReport;
+        use skie_kube::cluster::State;
+
+        let mut app = app();
+        app.handle_key(KeyEvent::new(KeyCode::Char('6'), KeyModifiers::NONE));
+        app.handle_msg(Msg::KubeConfig {
+            contexts: vec![kube_context("skie", false).0],
+            current: None,
+            warnings: Vec::new(),
+            kubectl_installed: true,
+        });
+        let show = |app: &App| screen(app, 140, 18);
+        let text = show(&app);
+        assert!(
+            text.contains("Local Kubernetes cluster") && text.contains("Checking"),
+            "{text}"
+        );
+        for (state, expected) in [
+            (State::Missing, "e: create a single-node k3s cluster"),
+            (State::Stopped, "e: start   D: delete"),
+            (State::Running, "Enter on the skie context to open it"),
+        ] {
+            let text = show(&app_with_cluster(state.clone()));
+            assert!(text.contains(expected), "{state:?}: {text}");
+        }
+        let mut app = app_with_cluster(State::Running);
+        let text = show(&app);
+        assert!(
+            text.contains("Running")
+                && text.contains("context skie")
+                && text.contains("127.0.0.1:6443"),
+            "{text}"
+        );
+        app.handle_msg(Msg::Cluster(ClusterReport::Progress(
+            "Creating the cluster…".to_owned(),
+        )));
+        assert!(
+            show(&app).contains("Creating the cluster…"),
+            "progress shows"
+        );
+        app.handle_msg(Msg::Cluster(ClusterReport::Finished(
+            Err("boom".to_owned()),
+        )));
+        assert!(show(&app).contains("! boom"), "failures stay visible");
+    }
+
+    fn app_with_cluster(state: skie_kube::cluster::State) -> App {
+        use crate::cluster_worker::ClusterReport;
+
+        let mut app = app();
+        app.handle_key(KeyEvent::new(KeyCode::Char('6'), KeyModifiers::NONE));
+        app.handle_msg(Msg::KubeConfig {
+            contexts: vec![kube_context("skie", false).0],
+            current: None,
+            warnings: Vec::new(),
+            kubectl_installed: true,
+        });
+        app.handle_msg(Msg::Cluster(ClusterReport::State(Ok(state))));
+        app
+    }
+
+    #[test]
+    fn the_cluster_questions_are_asked_on_the_card() {
+        use crate::cluster_worker::{ClusterOutcome, ClusterReport};
+        use skie_kube::cluster::State;
+
+        let mut app = app_with_cluster(State::Running);
+        app.handle_key(KeyEvent::new(KeyCode::Char('D'), KeyModifiers::NONE));
+        let text = screen(&app, 140, 18);
+        assert!(
+            text.contains("Delete the cluster") && text.contains("y: delete"),
+            "{text}"
+        );
+        app.handle_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE));
+        app.handle_msg(Msg::Cluster(ClusterReport::Finished(Ok(
+            ClusterOutcome::NeedsRestart,
+        ))));
+        let text = screen(&app, 160, 18);
+        assert!(
+            text.contains("machine restart") && text.contains("y: continue"),
             "{text}"
         );
     }

@@ -13,7 +13,8 @@ use skie_kube::{KubeContext, ResourceKind};
 
 use crate::engine::Command;
 use crate::kube_worker::{KubeCommand, KubeItems, KubeObject, KubeQuery, TextView};
-use crate::list::{ListKey, ListState, PageKey, Row};
+use crate::list::{ListKey, ListState, Mode, PageKey, Row};
+use crate::local_cluster::LocalCluster;
 
 /// The kinds the page can show, in the order `[` and `]` cycle through them.
 pub const KINDS: [ResourceKind; 5] = [
@@ -116,6 +117,7 @@ impl Session {
 /// The Kubernetes page.
 #[derive(Debug)]
 pub struct KubeState {
+    local: LocalCluster,
     config: Config,
     contexts: ListState,
     session: Option<Session>,
@@ -124,6 +126,7 @@ pub struct KubeState {
 impl Default for KubeState {
     fn default() -> Self {
         Self {
+            local: LocalCluster::default(),
             config: Config::NotLoaded,
             contexts: ListState::default(),
             session: None,
@@ -339,6 +342,16 @@ impl KubeRow for Namespace {
 }
 
 impl KubeState {
+    /// Skie's own local cluster.
+    pub const fn local(&self) -> &LocalCluster {
+        &self.local
+    }
+
+    /// Skie's own local cluster, for the app to feed its reports to.
+    pub const fn local_mut(&mut self) -> &mut LocalCluster {
+        &mut self.local
+    }
+
     /// What is known about the kubeconfig.
     pub const fn config(&self) -> &Config {
         &self.config
@@ -446,6 +459,12 @@ impl KubeState {
     }
 
     fn contexts_key(&mut self, key: KeyEvent) -> PageKey {
+        // Typing a filter must never trigger the cluster keys.
+        if matches!(self.contexts.mode(), Mode::Browsing)
+            && let Some(handled) = self.local.handle_key(key)
+        {
+            return handled;
+        }
         let Config::Loaded {
             contexts,
             kubectl_installed,

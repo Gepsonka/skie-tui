@@ -7,6 +7,7 @@ use std::borrow::Cow;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use skie_podman::models::Image;
 
+use crate::cluster_worker::ClusterCommand;
 use crate::engine::Command;
 use crate::forms::FormKind;
 use crate::list::{ListKey, ListState, Mode, PageKey as KeyResult, Row};
@@ -81,6 +82,17 @@ impl ImagesView {
         match key.code {
             KeyCode::Char('p') => self.list.start_prompt(),
             KeyCode::Char('d') => self.list.ask_remove(all),
+            KeyCode::Char('L') => {
+                return self.selected(all).map_or(KeyResult::Handled, |image| {
+                    // Podman can save an image by id too, so a dangling one works.
+                    let reference = if image.repo_tags.is_empty() && image.names.is_empty() {
+                        image.id.clone()
+                    } else {
+                        Row::label(image)
+                    };
+                    KeyResult::Command(Command::Cluster(ClusterCommand::LoadImage { reference }))
+                });
+            }
             KeyCode::Char('r') | KeyCode::Enter => {
                 return self.selected(all).map_or(KeyResult::Handled, |image| {
                     // A dangling image has no name to run by, only its id.

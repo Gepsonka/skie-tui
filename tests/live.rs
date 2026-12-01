@@ -89,6 +89,7 @@ mod engine {
                 | Msg::KubeItems { .. }
                 | Msg::Machines(_)
                 | Msg::Quadlets(_)
+                | Msg::Cluster(_)
                 | Msg::QuadletSource { .. } => {}
             }
         }

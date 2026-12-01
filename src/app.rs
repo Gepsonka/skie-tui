@@ -5,6 +5,7 @@ use std::sync::mpsc::{Receiver, Sender};
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
+use crate::cluster_worker::ClusterCommand;
 use crate::containers::{ContainersView, KeyResult};
 use crate::detail::{Detail, DetailKey, Tab};
 use crate::editor;
@@ -274,6 +275,27 @@ impl App {
                 });
             }
             Msg::Machines(result) => self.machines.apply(result),
+            Msg::Cluster(report) => {
+                let applied = self.kube.local_mut().apply(report);
+                match applied.notice {
+                    Some(Ok(text)) => {
+                        self.notice = Some(Notice {
+                            text,
+                            is_error: false,
+                        });
+                    }
+                    Some(Err(text)) => {
+                        self.notice = Some(Notice {
+                            text,
+                            is_error: true,
+                        });
+                    }
+                    None => {}
+                }
+                if let Some(command) = applied.command {
+                    self.send(command);
+                }
+            }
             Msg::Quadlets(result) => self.quadlets.apply(result),
             Msg::QuadletSource { name, result } => match result {
                 Ok(text) => self.pending_edit = Some(PendingEdit { name, text }),
@@ -438,7 +460,7 @@ impl App {
         match self.page_key(key) {
             PageKey::Handled => return,
             PageKey::Command(command) => {
-                self.send(command);
+                self.send_page_command(command);
                 return;
             }
             PageKey::Form(kind) => {
@@ -461,6 +483,24 @@ impl App {
             PageKey::Ignored => {}
         }
         self.handle_global_key(key);
+    }
+
+    /// Send what a page asked for. Loading an image into Kubernetes first checks that there is a
+    /// cluster to load it into, and marks the cluster busy while it runs.
+    fn send_page_command(&mut self, command: Command) {
+        if let Command::Cluster(ClusterCommand::LoadImage { reference }) = &command {
+            if !self.kube.local().is_running() {
+                self.notice = Some(Notice {
+                    text: "Kubernetes is not running: enable it on the Kubernetes page (6)"
+                        .to_owned(),
+                    is_error: true,
+                });
+                return;
+            }
+            let step = format!("Loading {reference} into Kubernetes…");
+            self.kube.local_mut().begin(&step);
+        }
+        self.send(command);
     }
 
     /// Whether the current page is collecting text, in which `?` is a character like any other.
@@ -499,10 +539,13 @@ impl App {
     /// Switch pages. The Kubernetes page reads the kubeconfig the first time it is shown.
     fn show_page(&mut self, page: Page) {
         self.page = page;
-        if page == Page::Kubernetes
-            && let Some(command) = self.kube.on_show()
-        {
-            self.send(command);
+        if page == Page::Kubernetes {
+            if let Some(command) = self.kube.on_show() {
+                self.send(command);
+            }
+            if let Some(command) = self.kube.local().on_show() {
+                self.send(command);
+            }
         }
         if page == Page::Machines {
             self.send(MachinesState::on_show());
@@ -1276,6 +1319,130 @@ mod tests {
             Some(vec!["[Container]", "Image=nginx"]),
             "only the matching answer is shown"
         );
+    }
+
+    fn kubeconfig_loaded(app: &mut App) {
+        app.handle_msg(Msg::KubeConfig {
+            contexts: Vec::new(),
+            current: None,
+            warnings: Vec::new(),
+            kubectl_installed: true,
+        });
+    }
+
+    #[test]
+    fn the_kubernetes_page_reads_the_cluster_state_once_and_e_enables_it() {
+        use crate::cluster_worker::{ClusterCommand, ClusterReport};
+        use skie_kube::cluster::State;
+
+        let (mut app, inbox) = app();
+        app.handle_key(press(KeyCode::Char('6')));
+        let sent: Vec<Command> = inbox.try_iter().collect();
+        assert!(
+            sent.contains(&Command::Cluster(ClusterCommand::Refresh)),
+            "the state is read: {sent:?}"
+        );
+        kubeconfig_loaded(&mut app);
+        app.handle_msg(Msg::Cluster(ClusterReport::State(Ok(State::Missing))));
+        app.handle_key(press(KeyCode::Char('e')));
+        assert_eq!(
+            inbox.try_recv(),
+            Ok(Command::Cluster(ClusterCommand::Enable {
+                restart_approved: false
+            })),
+            "e enables"
+        );
+        assert_eq!(
+            app.kube().local().step(),
+            Some("Starting Kubernetes…"),
+            "and the card shows it is working"
+        );
+        // Leaving and coming back must not read the state again.
+        app.handle_key(press(KeyCode::Char('1')));
+        app.handle_key(press(KeyCode::Char('6')));
+        assert!(
+            inbox
+                .try_iter()
+                .all(|command| command != Command::Cluster(ClusterCommand::Refresh)),
+            "already known"
+        );
+    }
+
+    #[test]
+    fn cluster_keys_do_not_fire_while_typing_a_filter() {
+        use crate::cluster_worker::ClusterReport;
+        use skie_kube::cluster::State;
+
+        let (mut app, inbox) = app();
+        app.handle_key(press(KeyCode::Char('6')));
+        kubeconfig_loaded(&mut app);
+        app.handle_msg(Msg::Cluster(ClusterReport::State(Ok(State::Missing))));
+        inbox.try_iter().for_each(drop);
+        app.handle_key(press(KeyCode::Char('/')));
+        app.handle_key(press(KeyCode::Char('e')));
+        assert!(inbox.try_recv().is_err(), "the e went into the filter");
+    }
+
+    #[test]
+    fn finishing_an_enable_shows_news_and_reloads_the_contexts() {
+        use crate::cluster_worker::{ClusterOutcome, ClusterReport};
+        use crate::kube_worker::KubeCommand;
+
+        let (mut app, inbox) = app();
+        app.handle_msg(Msg::Cluster(ClusterReport::Finished(Ok(
+            ClusterOutcome::Enabled,
+        ))));
+        assert!(app.notice().is_some_and(|notice| !notice.is_error));
+        assert_eq!(
+            inbox.try_recv(),
+            Ok(Command::Kube(KubeCommand::LoadConfig)),
+            "the new skie context must appear in the list"
+        );
+        app.handle_msg(Msg::Cluster(ClusterReport::Finished(Err(
+            "pull failed".to_owned()
+        ))));
+        assert!(
+            app.notice()
+                .is_some_and(|notice| notice.is_error && notice.text == "pull failed")
+        );
+    }
+
+    #[test]
+    fn loading_an_image_needs_a_running_cluster_and_marks_it_busy() {
+        use crate::cluster_worker::{ClusterCommand, ClusterReport};
+        use skie_kube::cluster::State;
+
+        let (mut app, inbox) = app();
+        app.handle_msg(Msg::State {
+            connection: Connection::Running,
+            snapshot: Some(Box::new(Snapshot {
+                images: vec![skie_podman::models::Image {
+                    id: "sha256:aaa".to_owned(),
+                    repo_tags: vec!["localhost/web:latest".to_owned()],
+                    ..skie_podman::models::Image::default()
+                }],
+                ..Snapshot::default()
+            })),
+        });
+        app.handle_key(press(KeyCode::Char('3')));
+        app.handle_key(press(KeyCode::Char('L')));
+        assert!(inbox.try_recv().is_err(), "nothing is sent");
+        assert!(
+            app.notice()
+                .is_some_and(|notice| notice.is_error && notice.text.contains("not running")),
+            "{:?}",
+            app.notice()
+        );
+        app.handle_msg(Msg::Cluster(ClusterReport::State(Ok(State::Running))));
+        app.handle_key(press(KeyCode::Char('L')));
+        assert_eq!(
+            inbox.try_recv(),
+            Ok(Command::Cluster(ClusterCommand::LoadImage {
+                reference: "localhost/web:latest".to_owned()
+            })),
+            "L loads the selected image by name"
+        );
+        assert!(app.kube().local().step().is_some(), "busy while it runs");
     }
 
     #[test]

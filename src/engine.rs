@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
+use crate::cluster_worker::{self, ClusterCommand, ClusterReport};
 use crate::kube_worker::{self, KubeCommand, KubeItems, KubeQuery};
 use crate::quadlet_worker::{self, QuadletCommand, QuadletList};
 use skie_kube::KubeContext;
@@ -291,6 +292,8 @@ pub enum Command {
     Machine(MachineCommand),
     /// Something to do with quadlets.
     Quadlet(QuadletCommand),
+    /// Something to do with the local Kubernetes cluster.
+    Cluster(ClusterCommand),
     /// Stop the worker.
     Shutdown,
 }
@@ -309,6 +312,8 @@ pub enum Msg {
     Done(Result<String, String>),
     /// The Podman machines, or why they could not be listed.
     Machines(Result<Vec<Machine>, String>),
+    /// A report from the local Kubernetes cluster's commands.
+    Cluster(ClusterReport),
     /// The quadlets, or why they could not be listed.
     Quadlets(Result<QuadletList, String>),
     /// A quadlet file's text, fetched so it can be edited.
@@ -548,6 +553,7 @@ impl Worker {
                 Command::Kube(command) => self.kube.send(command).is_ok(),
                 Command::Machine(command) => self.machine(command),
                 Command::Quadlet(command) => self.quadlet(command),
+                Command::Cluster(command) => self.cluster(command),
                 Command::Inspect { resource, id } => self.inspect(resource, &id),
                 Command::FollowLogs { session, id } => self.follow_logs(session, &id),
                 Command::StopLogs => {
@@ -731,6 +737,13 @@ impl Worker {
         let send = Arc::clone(&self.send);
         let refresh = self.commands.clone();
         thread::spawn(move || run_machine(command, send.as_ref(), &refresh));
+        true
+    }
+
+    /// Run a local cluster command on its own thread. `false` means the UI is gone.
+    fn cluster(&self, command: ClusterCommand) -> bool {
+        let send = Arc::clone(&self.send);
+        thread::spawn(move || cluster_worker::run(command, send.as_ref()));
         true
     }
 

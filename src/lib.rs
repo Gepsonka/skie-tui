@@ -11,6 +11,7 @@
 //! - [`fmt`] formats sizes and ages for display.
 //! - [`kube`] is the Kubernetes page's state and [`kube_worker`] the thread that runs `kubectl`.
 //! - [`machines`] is the Podman machines page.
+//! - [`cluster_worker`] runs Skie's own local Kubernetes cluster for the Kubernetes page.
 //! - [`quadlets`] is the Quadlets page's state and [`quadlet_worker`] the thread that runs them.
 //! - [`help`] is the key reference behind `?`.
 //! - [`form`] is the generic form state and [`forms`] the concrete create/run forms.
@@ -21,6 +22,7 @@
 //! - [`page`] lists the top-level pages the tab bar switches between.
 
 pub mod app;
+pub mod cluster_worker;
 pub mod containers;
 pub mod detail;
 pub mod editor;
@@ -34,6 +36,7 @@ pub mod images;
 pub mod kube;
 pub mod kube_worker;
 pub mod list;
+pub mod local_cluster;
 pub mod machines;
 pub mod networks;
 pub mod page;

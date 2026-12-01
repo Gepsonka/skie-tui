@@ -46,6 +46,7 @@ const IMAGES: &[Entry] = &[
     entry("Enter, r", "run a container from the image"),
     entry("p", "pull an image (type its name)"),
     entry("d, then y", "remove (refused while containers use it)"),
+    entry("L", "load the image into the local Kubernetes cluster"),
 ];
 
 const PODS: &[Entry] = &[
@@ -102,6 +103,10 @@ const KUBERNETES: &[Entry] = &[
     entry("+ / -", "scale a deployment by one"),
     entry("r", "rolling-restart a deployment"),
     entry("b, Backspace", "back to the contexts"),
+    entry(
+        "e / x / D",
+        "contexts: enable or start / stop / delete Skie's own k3s cluster",
+    ),
 ];
 
 /// Keys in a detail (logs / inspect) view.

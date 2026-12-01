@@ -2,8 +2,8 @@
 
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
-use ratatui::style::{Color, Style};
-use ratatui::text::Line;
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Cell, Paragraph, Wrap};
 use skie_kube::resources::{Deployment, Health, Namespace, Node, Pod, Service, age};
 use skie_kube::{KubeContext, ResourceKind};
@@ -14,6 +14,8 @@ use crate::app::App;
 use crate::kube::{Config, KINDS, Loadable, Session};
 use crate::kube_worker::KubeItems;
 use crate::list::ListState;
+use crate::local_cluster::{Confirm, LocalCluster};
+use skie_kube::cluster::State;
 
 pub(super) fn render(app: &App, frame: &mut Frame<'_>, area: Rect) {
     let state = app.kube();
@@ -33,8 +35,21 @@ pub(super) fn render(app: &App, frame: &mut Frame<'_>, area: Rect) {
             }
             let notes = notes(warnings, *kubectl_installed);
             let note_rows = u16::try_from(notes.len()).unwrap_or(0);
-            let [banner, body] =
-                Layout::vertical([Constraint::Length(note_rows), Constraint::Min(0)]).areas(area);
+            let local = state.local();
+            let card = local_card(local, contexts);
+            let card_rows = u16::try_from(card.len()).unwrap_or(0).saturating_add(2);
+            let [banner, cluster, body] = Layout::vertical([
+                Constraint::Length(note_rows),
+                Constraint::Length(card_rows),
+                Constraint::Min(0),
+            ])
+            .areas(area);
+            frame.render_widget(
+                Paragraph::new(card)
+                    .wrap(Wrap { trim: true })
+                    .block(Block::bordered().title(" Local Kubernetes cluster ")),
+                cluster,
+            );
             if !notes.is_empty() {
                 frame.render_widget(
                     Paragraph::new(notes)
@@ -46,6 +61,71 @@ pub(super) fn render(app: &App, frame: &mut Frame<'_>, area: Rect) {
             render_contexts(state.contexts(), contexts, current.as_deref(), frame, body);
         }
     }
+}
+
+/// What the cluster card says: its state, then the keys, the running step or the question.
+fn local_card(local: &LocalCluster, contexts: &[KubeContext]) -> Vec<Line<'static>> {
+    let (dot, status, color) = match (local.step(), local.state()) {
+        (Some(step), _) => ("●", step.to_owned(), Color::Yellow),
+        (None, Some(Ok(State::Running))) => ("●", "Running".to_owned(), Color::Green),
+        (None, Some(Ok(State::Starting))) => ("●", "Starting…".to_owned(), Color::Yellow),
+        (None, Some(Ok(State::Stopped))) => ("○", "Stopped".to_owned(), Color::DarkGray),
+        (None, Some(Ok(State::Missing))) => ("○", "Not enabled".to_owned(), Color::DarkGray),
+        (None, Some(Err(error))) => ("!", error.clone(), Color::Red),
+        (None, None) => ("○", "Checking…".to_owned(), Color::DarkGray),
+    };
+    let mut head = vec![Span::styled(
+        format!(" {dot} {status}"),
+        Style::new().fg(color),
+    )];
+    if contexts
+        .iter()
+        .any(|found| found.name == skie_kube::cluster::CONTEXT)
+        && local.is_running()
+    {
+        head.push(Span::styled(
+            format!(
+                "   context {} · 127.0.0.1:6443",
+                skie_kube::cluster::CONTEXT
+            ),
+            Style::new().fg(Color::Cyan),
+        ));
+    }
+    let hint = match (local.confirm(), local.step(), local.state()) {
+        (Some(Confirm::Restart), ..) => Line::styled(
+            " The Podman machine's cgroup settings must change and the machine restart; running containers stop.  y: continue   any other key: cancel",
+            Style::new().fg(Color::Yellow),
+        ),
+        (Some(Confirm::Delete), ..) => Line::styled(
+            " Delete the cluster, everything in it, its data and the skie context?  y: delete   any other key: cancel",
+            Style::new().fg(Color::Yellow),
+        ),
+        (None, Some(_), _) => Line::styled(
+            " Working… this can take minutes the first time.",
+            Style::new().add_modifier(Modifier::DIM),
+        ),
+        (None, None, Some(Ok(State::Missing))) => {
+            dim(" e: create a single-node k3s cluster in the Podman machine (127.0.0.1:6443)")
+        }
+        (None, None, Some(Ok(State::Stopped))) => dim(" e: start   D: delete"),
+        (None, None, Some(Ok(State::Starting))) => dim(" x: stop   D: delete"),
+        (None, None, Some(Ok(State::Running))) => dim(
+            " Enter on the skie context to open it   x: stop   D: delete   L on an image: load it",
+        ),
+        (None, None, Some(Err(_)) | None) => dim(" R: check again"),
+    };
+    let mut lines = vec![Line::from(head), hint];
+    if let Some(error) = local.error() {
+        lines.push(Line::styled(
+            format!(" ! {error}"),
+            Style::new().fg(Color::Red),
+        ));
+    }
+    lines
+}
+
+fn dim(text: &str) -> Line<'static> {
+    Line::styled(text.to_owned(), Style::new().add_modifier(Modifier::DIM))
 }
 
 /// Warnings worth showing above the context list.
